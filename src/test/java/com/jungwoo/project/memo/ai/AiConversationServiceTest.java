@@ -774,9 +774,12 @@ class AiConversationServiceTest {
         when(courseService.list(USER_ID, com.jungwoo.project.memo.course.domain.CourseStatus.ACTIVE)).thenReturn(List.of(
                 com.jungwoo.project.memo.course.dto.CourseResponse.builder().courseId(31L).title("빅데이터분석").build()));
         when(aiMessageMapper.findRecentByConversationIdAndUserId(any(), any(), anyInt(), any())).thenReturn(List.of(
-                AiMessage.builder().messageId(150L).role(MessageRole.USER).content("이번 주 계획 짜줘").build(),
-                AiMessage.builder().messageId(151L).role(MessageRole.ASSISTANT).content("강도는요?").build(),
-                AiMessage.builder().messageId(152L).role(MessageRole.USER).content("집중으로, 자료구조 위주로").build()));
+                AiMessage.builder().messageId(150L).role(MessageRole.USER).content("이번 주 계획 짜줘")
+                        .status(com.jungwoo.project.memo.ai.domain.MessageStatus.COMPLETED).build(),
+                AiMessage.builder().messageId(151L).role(MessageRole.ASSISTANT).content("강도는요?")
+                        .status(com.jungwoo.project.memo.ai.domain.MessageStatus.COMPLETED).build(),
+                AiMessage.builder().messageId(152L).role(MessageRole.USER).content("집중으로, 자료구조 위주로")
+                        .status(com.jungwoo.project.memo.ai.domain.MessageStatus.COMPLETED).build()));
         PeriodPlanDraftGenerator.Spec spec = new PeriodPlanDraftGenerator.Spec(USER_ID,
                 LocalDate.of(2026, 8, 5), LocalDate.of(2026, 8, 9),
                 com.jungwoo.project.memo.plan.domain.PlanIntensity.FOCUSED, "지시", null, List.of(31L));
@@ -2230,5 +2233,185 @@ class AiConversationServiceTest {
         @Override public void onScheduleSuggestionsReady(List<ScheduleSuggestionResponse> suggestions) { this.scheduleSuggestionsReady = suggestions; }
         @Override public void onCompleted(AiTurnCompletedPayload payload) { this.completed = payload; }
         @Override public void onError(ErrorCode errorCode) { this.errorCode = errorCode; }
+    }
+
+    // ===== (2026-11-19) 기간 계획 제안의 전제와 버튼 승인 =====
+
+    private com.jungwoo.project.memo.ai.brief.PlanBriefService briefServiceMock() {
+        com.jungwoo.project.memo.ai.brief.PlanBriefService brief =
+                org.mockito.Mockito.mock(com.jungwoo.project.memo.ai.brief.PlanBriefService.class);
+        ReflectionTestUtils.setField(service, "planBriefService", brief);
+        return brief;
+    }
+
+    private static com.jungwoo.project.memo.ai.brief.PlanBriefItem offeredItem(int id, String text) {
+        return new com.jungwoo.project.memo.ai.brief.PlanBriefItem(id, "SCOPE", text, "ASSISTANT", false, false, false,
+                "THIS_DRAFT", 150L, null, null, null, null, null, 1, List.of(), null);
+    }
+
+    /**
+     * 모델이 낸 전제 번호는 그대로 카드에 실리지 않는다 — 합의 서비스가 확인해 돌려준 항목만 실린다. 여기서는 모델이 1·2·99를
+     * 냈고 서비스가 1만 인정했다.
+     */
+    @Test
+    void auto_periodPlanOffer_showsOnlyPremisesTheBriefServiceVerified() {
+        com.jungwoo.project.memo.ai.brief.PlanBriefService brief = briefServiceMock();
+        when(brief.markOffered(eq(USER_ID), eq(CONVERSATION_ID), eq(201L), any(), any(), any()))
+                .thenReturn(List.of(offeredItem(1, "웹서버는 JSTL부터 역순으로 본다")));
+        when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
+        when(courseService.list(USER_ID, com.jungwoo.project.memo.course.domain.CourseStatus.ACTIVE)).thenReturn(List.of(
+                com.jungwoo.project.memo.course.dto.CourseResponse.builder().courseId(36L).title("자료구조").build()));
+        String raw = "정리하면 웹서버는 JSTL부터 역순으로 봐요. 이대로 만들까요?\n<<<AI_STRUCTURED>>>\n"
+                + "{\"decision\":\"OFFER_PROPOSAL\",\"proposalPurpose\":\"PERIOD_PLAN\","
+                + "\"periodStartDate\":\"2026-08-05\",\"periodEndDate\":\"2026-08-05\","
+                + "\"planIntensity\":\"NORMAL\",\"targetCourseIds\":[36],\"premiseBriefIds\":[1,2,99],"
+                + "\"proposalItems\":[],\"missingInformation\":[],\"unavailableWindows\":[]}";
+        when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
+
+        RecordingSink sink = new RecordingSink();
+        Disposable d = service.streamAndComplete(preparedTurn(), request("이대로 만들어줘", "k-prem"), sink);
+        awaitTerminal(sink, d);
+
+        ArgumentCaptor<java.util.Collection<Integer>> ids = ArgumentCaptor.forClass(java.util.Collection.class);
+        // 그 제안 카드의 계획 기간과 함께 표시한다 — 승인은 이 기간에만 유효하다.
+        verify(brief).markOffered(eq(USER_ID), eq(CONVERSATION_ID), eq(201L), ids.capture(),
+                eq(LocalDate.of(2026, 8, 5)), eq(LocalDate.of(2026, 8, 5)));
+        assertThat(ids.getValue()).containsExactly(1, 2, 99);
+        assertThat(sink.offerAction.premises()).extracting(com.jungwoo.project.memo.ai.dto.OfferAction.Premise::id)
+                .containsExactly(1);
+        assertThat(sink.completed.offerAction().premises()).hasSize(1);
+        assertThat(sink.completed.assistantMessageId()).isEqualTo(201L);
+    }
+
+    @Test
+    void auto_periodPlanOffer_withoutPremiseIds_doesNotTouchTheBrief() {
+        com.jungwoo.project.memo.ai.brief.PlanBriefService brief = briefServiceMock();
+        when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
+        when(courseService.list(USER_ID, com.jungwoo.project.memo.course.domain.CourseStatus.ACTIVE)).thenReturn(List.of(
+                com.jungwoo.project.memo.course.dto.CourseResponse.builder().courseId(36L).title("자료구조").build()));
+        String raw = "이번 주 남은 기간으로 만들까요?\n<<<AI_STRUCTURED>>>\n"
+                + "{\"decision\":\"OFFER_PROPOSAL\",\"proposalPurpose\":\"PERIOD_PLAN\","
+                + "\"periodStartDate\":\"2026-08-05\",\"periodEndDate\":\"2026-08-09\","
+                + "\"planIntensity\":\"NORMAL\",\"targetCourseIds\":[36],"
+                + "\"proposalItems\":[],\"missingInformation\":[],\"unavailableWindows\":[]}";
+        when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
+
+        RecordingSink sink = new RecordingSink();
+        Disposable d = service.streamAndComplete(preparedTurn(), request("이번 주 계획 짜줘", "k-noprem"), sink);
+        awaitTerminal(sink, d);
+
+        verify(brief, never()).markOffered(any(), any(), any(), any(), any(), any());
+        assertThat(sink.offerAction.premises()).isEmpty();
+    }
+
+    private AiMessageRequest periodPlanButton(Long offerMessageId) {
+        return AiMessageRequest.builder()
+                .requestedAction(RequestedAction.CREATE_PERIOD_PLAN)
+                .sourceMessageId(150L)
+                .offerMessageId(offerMessageId)
+                .idempotencyKey("k-btn")
+                .periodPlan(new PeriodPlanRequest(LocalDate.of(2026, 8, 5), LocalDate.of(2026, 8, 5),
+                        com.jungwoo.project.memo.plan.domain.PlanIntensity.NORMAL, List.of(), List.of()))
+                .build();
+    }
+
+    private void stubPeriodPlanGeneration() {
+        PeriodPlanDraftGenerator.Spec spec = new PeriodPlanDraftGenerator.Spec(USER_ID,
+                LocalDate.of(2026, 8, 5), LocalDate.of(2026, 8, 5),
+                com.jungwoo.project.memo.plan.domain.PlanIntensity.NORMAL, "지시", null, List.of());
+        PeriodPlanDraftGenerator.Generated generated = new PeriodPlanDraftGenerator.Generated(
+                spec, 600, 510, null, false, "오늘 계획", null, List.of());
+        lenient().when(planDraftService.generate(eq(USER_ID), any(), any(), any(), any())).thenReturn(generated);
+        com.jungwoo.project.memo.plan.dto.PlanDraftResponse draft = com.jungwoo.project.memo.plan.dto.PlanDraftResponse.builder()
+                .proposalId(77L).targetMinutes(510)
+                .proposal(AiProposalResponse.builder().proposalId(77L).items(List.of()).build()).build();
+        lenient().when(aiTurnLifecycleService.completePeriodPlanTurn(eq(CONVERSATION_ID), eq(USER_ID), eq(REQUEST_MESSAGE_ID), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.PeriodPlanCompletion(assistantMessage(202L), draft));
+    }
+
+    private AiMessage offerMessage(Long id, Long conversationId, AiResponseType type) {
+        return AiMessage.builder().messageId(id).userId(USER_ID).conversationId(conversationId)
+                .role(MessageRole.ASSISTANT).responseType(type).status(MessageStatus.COMPLETED).content("이대로 만들까요?").build();
+    }
+
+    @Test
+    void createPeriodPlan_acceptsThePremisesOfTheClickedOffer_beforeGenerating() {
+        com.jungwoo.project.memo.ai.brief.PlanBriefService brief = briefServiceMock();
+        stubPeriodPlanGeneration();
+        when(aiMessageMapper.findByIdAndUserId(201L, USER_ID)).thenReturn(offerMessage(201L, CONVERSATION_ID, AiResponseType.OFFER));
+
+        RecordingSink sink = new RecordingSink();
+        Disposable d = service.streamAndComplete(preparedTurn(), periodPlanButton(201L), sink);
+        awaitTerminal(sink, d);
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(brief, planDraftService);
+        // 누른 카드의 계획 기간과 함께 승인한다 — 승인이 그 기간에 묶인다.
+        order.verify(brief).acceptOffered(USER_ID, CONVERSATION_ID, 201L, REQUEST_MESSAGE_ID,
+                LocalDate.of(2026, 8, 5), LocalDate.of(2026, 8, 5));
+        order.verify(planDraftService).generate(eq(USER_ID), any(), any(), any(), any());
+    }
+
+    @Test
+    void createPeriodPlan_withoutOfferMessageId_acceptsNothing() {
+        com.jungwoo.project.memo.ai.brief.PlanBriefService brief = briefServiceMock();
+        stubPeriodPlanGeneration();
+
+        RecordingSink sink = new RecordingSink();
+        Disposable d = service.streamAndComplete(preparedTurn(), periodPlanButton(null), sink);
+        awaitTerminal(sink, d);
+
+        verify(brief, never()).acceptOffered(any(), any(), any(), any(), any(), any());
+        verify(planDraftService).generate(eq(USER_ID), any(), any(), any(), any());
+    }
+
+    @Test
+    void createPeriodPlan_ignoresAnOfferIdThatIsNotThisConversationsOffer() {
+        com.jungwoo.project.memo.ai.brief.PlanBriefService brief = briefServiceMock();
+        stubPeriodPlanGeneration();
+        // 다른 대화의 제안, 제안이 아닌 일반 답변, 없는 메시지.
+        when(aiMessageMapper.findByIdAndUserId(301L, USER_ID)).thenReturn(offerMessage(301L, CONVERSATION_ID + 1, AiResponseType.OFFER));
+        when(aiMessageMapper.findByIdAndUserId(302L, USER_ID)).thenReturn(offerMessage(302L, CONVERSATION_ID, AiResponseType.CHAT));
+        when(aiMessageMapper.findByIdAndUserId(303L, USER_ID)).thenReturn(null);
+
+        for (long offerId : new long[]{301L, 302L, 303L}) {
+            RecordingSink sink = new RecordingSink();
+            Disposable d = service.streamAndComplete(preparedTurn(), periodPlanButton(offerId), sink);
+            awaitTerminal(sink, d);
+        }
+
+        verify(brief, never()).acceptOffered(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createPeriodPlan_whenImplicitAcceptIsOff_acceptsNothing() {
+        com.jungwoo.project.memo.ai.brief.PlanBriefService brief = briefServiceMock();
+        ReflectionTestUtils.setField(service, "implicitAcceptEnabled", false);
+        stubPeriodPlanGeneration();
+
+        RecordingSink sink = new RecordingSink();
+        Disposable d = service.streamAndComplete(preparedTurn(), periodPlanButton(201L), sink);
+        awaitTerminal(sink, d);
+
+        verify(brief, never()).acceptOffered(any(), any(), any(), any(), any(), any());
+        verify(aiMessageMapper, never()).findByIdAndUserId(201L, USER_ID);
+    }
+
+    @Test
+    void createPeriodPlan_stillGeneratesWhenRecordingTheApprovalFails() {
+        com.jungwoo.project.memo.ai.brief.PlanBriefService brief = briefServiceMock();
+        stubPeriodPlanGeneration();
+        when(aiMessageMapper.findByIdAndUserId(201L, USER_ID)).thenReturn(offerMessage(201L, CONVERSATION_ID, AiResponseType.OFFER));
+        when(brief.acceptOffered(any(), any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("db"));
+
+        RecordingSink sink = new RecordingSink();
+        Disposable d = service.streamAndComplete(preparedTurn(), periodPlanButton(201L), sink);
+        awaitTerminal(sink, d);
+
+        verify(planDraftService).generate(eq(USER_ID), any(), any(), any(), any());
+        assertThat(sink.completed.responseType()).isEqualTo(AiResponseType.PROPOSAL);
     }
 }

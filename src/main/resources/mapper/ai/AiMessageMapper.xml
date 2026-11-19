@@ -15,6 +15,7 @@
         <result property="replyToMessageId" column="reply_to_message_id"/>
         <result property="idempotencyKey"   column="idempotency_key"/>
         <result property="status"           column="status"/>
+        <result property="messageKind"      column="message_kind"/>
         <result property="createdAt"        column="created_at"/>
         <result property="consultJson"      column="consult_json"/>
     </resultMap>
@@ -28,7 +29,8 @@
             response_type,
             reply_to_message_id,
             idempotency_key,
-            status
+            status,
+            message_kind
         ) VALUES (
             #{conversationId},
             #{userId},
@@ -37,7 +39,8 @@
             #{responseType},
             #{replyToMessageId},
             #{idempotencyKey},
-            #{status}
+            #{status},
+            #{messageKind}
         )
     </insert>
 
@@ -62,6 +65,23 @@
             LIMIT #{limit}
         ) recent
         ORDER BY message_id ASC
+    </select>
+
+    <select id="countSpokenUserMessagesBefore" resultType="int">
+        SELECT COUNT(*)
+        FROM ai_messages
+        WHERE conversation_id = #{conversationId}
+          AND user_id         = #{userId}
+          AND message_id      &lt; #{beforeMessageId}
+          AND role            = 'USER'
+          AND status          = 'COMPLETED'
+          AND TRIM(content)   != ''
+          AND (message_kind = 'USER_TEXT'
+               OR (message_kind IS NULL
+                   AND TRIM(content) NOT IN
+                   <foreach collection="legacyPlaceholders" item="placeholder" open="(" separator="," close=")">
+                       #{placeholder}
+                   </foreach>))
     </select>
 
     <select id="findByUserIdAndIdempotencyKey" resultMap="aiMessageResultMap">

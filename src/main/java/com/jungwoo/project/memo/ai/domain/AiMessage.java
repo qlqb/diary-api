@@ -41,6 +41,9 @@ public class AiMessage {
 
     private MessageStatus status;
 
+    /** USER 메시지에 사용자가 직접 쓴 글이 있는가. 이 열이 생기기 전의 행과 ASSISTANT 메시지는 null. */
+    private MessageKind messageKind;
+
     private LocalDateTime createdAt;
 
     /** ASSISTANT 메시지의 상담 부가 정보(질문 카드·이번 턴에 이해한 것·바뀐 방향). 없으면 null. */

@@ -112,8 +112,11 @@ public class AiConversationService {
     static final String PLAN_INTENSITY_MISSING = "PLAN_INTENSITY";
     static final List<String> INTENSITY_QUICK_REPLIES = List.of("가볍게", "보통", "집중");
 
-    /** 기간 계획 초안 지시에 넣을 최근 사용자 발언 수. 기간·우선순위·제외 조건을 담기에 충분하다. */
-    private static final int RECENT_USER_MESSAGES_FOR_PLAN = 8;
+    /**
+     * 기간 계획 초안 지시를 만들 때 대화에서 읽는 메시지 수의 상한(조회 크기를 묶는 값이지 발언 수 제한이 아니다).
+     * 실제로 얼마나 담을지는 글자 예산이 정한다({@link #planInstructionChars}).
+     */
+    private static final int MESSAGES_READ_FOR_PLAN = 400;
 
     /** AUTO 요청이 OFFER로 끝날 때 서버가 직접 붙이는 고정 reply(모델의 UI 문구를 신뢰하지 않는다). */
     private static final String AUTO_OFFER_REPLY = "말해준 내용을 바탕으로 계획 초안을 만들어볼까요?";
@@ -212,6 +215,24 @@ public class AiConversationService {
 
     @Value("${ai.context.max-input-tokens:6000}")
     private int maxInputTokens = 6000;
+
+    /**
+     * 기간 계획 초안 지시에 담는 사용자 발언의 글자 예산. 개수가 아니라 글자로 자른다 — 짧은 말을 여러 번 주고받은 대화에서
+     * 범위를 말한 발언이 밀려나지 않게(2026-11-18 대화 2170). 기본값을 필드 이니셜라이저에도 둔다(@InjectMocks 테스트).
+     */
+    @Value("${plan.draft.instruction-chars:6000}")
+    private int planInstructionChars = 6000;
+
+    /** 발언 하나의 상한. 넘으면 앞부분을 남기고 자르며, 그 사실을 지시문 머리말에 적는다. */
+    @Value("${plan.draft.instruction-message-chars:2000}")
+    private int planInstructionMessageChars = 2000;
+
+    /**
+     * 제안 카드의 버튼을 누르면 그 카드가 전제로 보여 준 합의 항목을 이번 계획에 한해 승인한다(약한 승인). 끄면 전제는 카드에
+     * 보이기만 하고 승인되지 않는다 — 그때는 사용자가 말로 받아들여야 한다.
+     */
+    @Value("${plan.brief.implicit-accept.enabled:true}")
+    private boolean implicitAcceptEnabled = true;
 
     // 기본값을 필드 이니셜라이저에도 둔다 — 순수 단위 테스트(@InjectMocks)는 Spring 컨텍스트
     // 없이 @Value를 처리하지 않는다. 사용자별 저장된 시간대는 아직 없다(User 엔티티에 컬럼
@@ -1185,7 +1206,7 @@ public class AiConversationService {
         return new AiTurnStructured(s.decision(), s.clarifyingQuestion(), s.missingInformation(), s.proposalItems(),
                 s.adjustments(), s.unavailableWindows(), s.periodStartDate(), s.periodEndDate(), s.contextChanges(),
                 s.proposalPurpose(), s.planIntensity(), s.targetCourseIds(), s.scheduleSuggestions(), s.routing(), kept,
-                s.actionHint(), s.userTriggered(), s.planBrief(), s.consult(), s.evidence());
+                s.actionHint(), s.userTriggered(), s.planBrief(), s.consult(), s.evidence(), s.premiseBriefIds());
     }
 
     /**
@@ -1278,6 +1299,9 @@ public class AiConversationService {
         sink.onStarted(requestMessageId);
 
         return Mono.fromCallable(() -> {
+                    // 누른 카드가 보여 준 전제를 먼저 승인해 둔다 — 생성기가 합의를 읽기 전에.
+                    acceptOfferedPremises(conversationId, userId, requestMessageId, request.getOfferMessageId(),
+                            periodPlan.getPeriodStartDate(), periodPlan.getPeriodEndDate());
                     PlanDraftRequest draftRequest = PlanDraftRequest.builder()
                             .startDate(periodPlan.getPeriodStartDate())
                             .endDate(periodPlan.getPeriodEndDate())
@@ -1333,31 +1357,88 @@ public class AiConversationService {
                         });
     }
 
-    /** 대화에서 정한 것을 계획 생성기의 [사용자 지시]로 넘긴다. 오래된 발언부터, 사용자 것만. */
+    /**
+     * 기간 계획 제안이 전제로 삼은 합의 항목을 제안 카드에 싣는다(2026-11-19). 모델이 낸 번호 중 서버가 확인한 것만 —
+     * 이 대화의 답 없는 "이번 초안" AI 제안이고 이 턴 전에 있던 것({@link com.jungwoo.project.memo.ai.brief.PlanBriefService#markOffered}).
+     * 턴은 이미 저장됐다. 이 단계가 실패해도 제안은 전제 없이 그대로 간다 — 그때는 버튼을 눌러도 아무것도 승인되지 않는다.
+     */
+    private OfferAction withOfferedPremises(AiConversation conversation, AiTurnStructured structured, OfferAction offer,
+                                            Long offerMessageId) {
+        if (offer == null || !offer.isPeriodPlan() || structured == null || structured.premiseBriefIds() == null
+                || structured.premiseBriefIds().isEmpty() || offerMessageId == null) {
+            return offer;
+        }
+        try {
+            List<OfferAction.Premise> shown = planBriefService.markOffered(conversation.getUserId(),
+                            conversation.getConversationId(), offerMessageId, structured.premiseBriefIds(),
+                            offer.periodStartDate(), offer.periodEndDate()).stream()
+                    .map(item -> new OfferAction.Premise(item.id(), item.text())).toList();
+            return shown.isEmpty() ? offer : offer.withPremises(shown);
+        } catch (RuntimeException e) {
+            log.warn("제안의 전제를 표시하지 못했다 — 전제 없이 제안한다. conversationId={}, {}",
+                    conversation.getConversationId(), e.getClass().getSimpleName());
+            return offer;
+        }
+    }
+
+    /**
+     * 사용자가 누른 제안 카드가 전제로 보여 준 합의 항목을 이번 계획에 한해 승인한다(2026-11-19).
+     *
+     * <p>버튼 누름은 모델 출력이 아니라 사용자의 동작이다. 다만 사용자가 그 문장 하나하나에 답한 것은 아니므로 약한 승인으로
+     * 따로 기록한다(작성자는 AI 그대로, 사용자 발언 근거 없음, "이번 초안" 합의에만). 승인하는 것은 <b>그 카드</b>가 보여 준
+     * 항목뿐이다 — 요청이 가리킨 메시지가 이 사용자·이 대화의 제안(OFFER)인지 확인하고, 아니면 아무것도 하지 않는다.
+     * 초안 생성과 별개로 저장한다: 생성이 실패해도 사용자가 누른 사실은 남고, 다시 눌러도 결과는 같다.
+     */
+    private void acceptOfferedPremises(Long conversationId, Long userId, Long buttonMessageId, Long offerMessageId,
+                                       LocalDate planStart, LocalDate planEnd) {
+        if (!implicitAcceptEnabled || offerMessageId == null) {
+            return;
+        }
+        try {
+            AiMessage offer = aiMessageMapper.findByIdAndUserId(offerMessageId, userId);
+            if (offer == null || !java.util.Objects.equals(offer.getConversationId(), conversationId)
+                    || offer.getRole() != MessageRole.ASSISTANT || offer.getResponseType() != AiResponseType.OFFER) {
+                log.info("버튼 승인 건너뜀: 요청이 가리킨 메시지가 이 대화의 제안이 아니다. conversationId={}", conversationId);
+                return;
+            }
+            planBriefService.acceptOffered(userId, conversationId, offerMessageId, buttonMessageId, planStart, planEnd);
+        } catch (RuntimeException e) {
+            // 승인 기록 실패로 계획 생성을 막지 않는다 — 승인되지 않은 채로 만들 뿐이다.
+            log.warn("버튼 승인을 기록하지 못했다. conversationId={}, {}", conversationId, e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * 대화에서 사용자가 직접 한 말을 계획 생성기의 [사용자 지시]로 넘긴다. 오래된 발언부터, 사용자 것만.
+     *
+     * <p>버튼만 누른 메시지(자리표시 문구)와 전송에 실패한 메시지는 "한 말"이 아니다({@link ConversationMessages#spokenByUser}).
+     * 이번 요청 메시지는 조회에서 빼고, 버튼과 함께 글을 보냈으면 그 글만 마지막 발언으로 붙인다. 얼마나 담을지는 글자 예산이
+     * 정하고, 담지 못한 것은 지시문 머리말에 남는다({@link com.jungwoo.project.memo.plan.scope.ConversationInstruction}).
+     */
     private String conversationInstruction(Long conversationId, Long userId, Long requestMessageId, String message) {
         List<AiMessage> recent = aiMessageMapper.findRecentByConversationIdAndUserId(
-                conversationId, userId, RECENT_USER_MESSAGES_FOR_PLAN * 2, requestMessageId);
+                conversationId, userId, MESSAGES_READ_FOR_PLAN, requestMessageId);
         List<String> lines = new ArrayList<>();
         recent.stream()
-                .filter(m -> m.getRole() == MessageRole.USER && hasText(m.getContent()))
+                .filter(m -> ConversationMessages.spokenByUser(m, null))
                 .sorted(java.util.Comparator.comparing(AiMessage::getMessageId))
                 .map(AiMessage::getContent)
                 .forEach(lines::add);
         if (hasText(message)) {
             lines.add(message);
         }
-        if (lines.size() > RECENT_USER_MESSAGES_FOR_PLAN) {
-            lines = lines.subList(lines.size() - RECENT_USER_MESSAGES_FOR_PLAN, lines.size());
+        // 조회 상한까지 찼으면 그보다 앞선 발언이 있을 수 있다. 조용히 넘기지 않고 세어서 지시문에 남긴다.
+        int earlier = 0;
+        if (recent.size() >= MESSAGES_READ_FOR_PLAN) {
+            Long oldest = recent.stream().map(AiMessage::getMessageId).filter(java.util.Objects::nonNull)
+                    .min(Long::compareTo).orElse(null);
+            if (oldest != null) {
+                earlier = aiMessageMapper.countSpokenUserMessagesBefore(conversationId, userId, oldest,
+                        ConversationMessages.legacyPlaceholders());
+            }
         }
-        if (lines.isEmpty()) {
-            return null;
-        }
-        StringBuilder sb = new StringBuilder(com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.CONVERSATION_HEADER)
-                .append("여기서 정한 우선순위·제외 조건·집중할 과목을 따른다.\n");
-        for (String line : lines) {
-            com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.appendUtterance(sb, line);
-        }
-        return sb.toString();
+        return com.jungwoo.project.memo.plan.scope.ConversationInstruction
+                .build(lines, planInstructionChars, planInstructionMessageChars, earlier).text();
     }
 
     /**
@@ -1667,6 +1748,8 @@ public class AiConversationService {
             proposalItemResponses = proposalResponse.getItems();
             sink.onProposalReady(proposalResponse);
         } else if (resolved.responseType() == AiResponseType.OFFER) {
+            offerAction = withOfferedPremises(conversation, structured, offerAction,
+                    completion.assistantMessage().getMessageId());
             sink.onOfferReady(offerAction);
         }
 

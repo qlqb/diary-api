@@ -324,6 +324,10 @@ public class OpenAiConsultationClient implements AiConsultationClient {
             25. 기간 계획 OFFER 직전에는 합의를 정리해 말한다("정리하면: 자료구조 복구 우선, 영어 15분/일, 금요일 밤은
                 비움 — 이대로 만들까요?"). 그 정리 문장의 항목이 아직 planBrief에 없으면 ADD한다. 사용자가 이미 같은
                 뜻을 말했으면 quote에 그 사용자 원문 구절을 그대로 적는다(정리 문장이면 speaker는 ASSISTANT).
+                기간 계획 OFFER를 낼 때는 premiseBriefIds에, 네 정리 문장이 다시 말한 [계획 합의 현황]의 "아직 답 없는 AI 제안"
+                번호(#번호)를 적는다 — 이번 응답에서 새로 ADD하는 항목은 아직 번호가 없으니 넣지 않고, 정리 문장에서 말하지 않은
+                항목도 넣지 않는다. 서버가 그 항목들을 버튼 위에 "이 전제로 만들어요"로 보여 주고, 사용자가 버튼을 누르면 이번
+                계획에 한해 받아들인 것으로 기록한다. 사용자가 이미 말했거나 받아들인 항목은 적을 필요가 없다.
 
             26. 상담 대화(consult). 너는 사용자가 같은 상황을 다시 설명하지 않아도 되게 하려고 묻고, 기억하고, 그 답으로
                 계획 방향을 바꾼다. 설문을 돌리는 것이 아니다.
@@ -555,6 +559,7 @@ public class OpenAiConsultationClient implements AiConsultationClient {
                   "reason": "이 후보를 만든 이유(사용자가 무엇을 말했는지 근거로)"
                 }
               ] (후보가 없으면 빈 배열. 최대 5개. [요청 모드]가 CREATE_PROPOSAL이면 항상 빈 배열),
+              "premiseBriefIds": [정수] (기간 계획 OFFER일 때만: 이 제안이 전제로 삼은 답 없는 AI 제안의 #번호. 없으면 빈 배열),
               "planBrief": [
                 {"op": "ADD" | "ACCEPT" | "REJECT" | "UPDATE" | "REMOVE",
                  "id": 기존 항목 번호(정수) 또는 null (ADD는 null),

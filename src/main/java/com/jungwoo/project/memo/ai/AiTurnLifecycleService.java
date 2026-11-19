@@ -55,8 +55,8 @@ import java.util.List;
 @RequiredArgsConstructor
 public class AiTurnLifecycleService {
 
-    private static final String CREATE_PROPOSAL_PLACEHOLDER_CONTENT = "(계획 초안 생성 요청)";
-    private static final String CREATE_PERIOD_PLAN_PLACEHOLDER_CONTENT = "(기간 계획 초안 생성 요청)";
+    private static final String CREATE_PROPOSAL_PLACEHOLDER_CONTENT = ConversationMessages.CREATE_PROPOSAL_PLACEHOLDER;
+    private static final String CREATE_PERIOD_PLAN_PLACEHOLDER_CONTENT = ConversationMessages.CREATE_PERIOD_PLAN_PLACEHOLDER;
 
     private final AiMessageMapper aiMessageMapper;
     private final AiConversationMapper aiConversationMapper;
@@ -162,9 +162,16 @@ public class AiTurnLifecycleService {
 
         java.util.List<Long> photoIds = verifiedPhotoIds(conversation, userId, request);
 
-        String content = createPeriodPlan && (request.getMessage() == null || request.getMessage().isBlank())
+        // 버튼만 눌렀으면 서버가 자리표시 문구를 적는다. 그 사실을 내용이 아니라 종류로 남긴다 — 이 메시지는 "사용자가 한 말"이
+        // 아니라서 계획 생성기의 사용자 발언 목록과 상담 기록에 싣지 않는다(ConversationMessages).
+        boolean periodPlanWithoutText = createPeriodPlan
+                && (request.getMessage() == null || request.getMessage().isBlank());
+        String content = periodPlanWithoutText
                 ? CREATE_PERIOD_PLAN_PLACEHOLDER_CONTENT
                 : createProposalWithoutText ? CREATE_PROPOSAL_PLACEHOLDER_CONTENT : request.getMessage();
+        com.jungwoo.project.memo.ai.domain.MessageKind kind = periodPlanWithoutText || createProposalWithoutText
+                ? com.jungwoo.project.memo.ai.domain.MessageKind.ACTION_ONLY
+                : com.jungwoo.project.memo.ai.domain.MessageKind.USER_TEXT;
 
         AiMessage requestMessage = AiMessage.builder()
                 .conversationId(conversationId)
@@ -173,6 +180,7 @@ public class AiTurnLifecycleService {
                 .content(content)
                 .idempotencyKey(idempotencyKey)
                 .status(MessageStatus.PROCESSING)
+                .messageKind(kind)
                 .build();
         aiMessageMapper.insert(requestMessage);
         // 첨부는 사용자 메시지와 같은 트랜잭션에 남긴다(기록 복원·이어지는 턴의 근거·"그때 보던 사진").

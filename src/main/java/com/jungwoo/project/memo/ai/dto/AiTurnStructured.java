@@ -96,6 +96,11 @@ public record AiTurnStructured(
         /** 질문 카드·방향 변화·기억할 사용자 상황(검증 전). ConsultTurnService가 검증한다. */
         com.jungwoo.project.memo.ai.consult.ConsultOut consult,
         /** 답변에 쓴 근거 번호와 추가 읽기 요청(검증 전). 없으면 null(예전 출력 호환). */
-        com.jungwoo.project.memo.ai.evidence.EvidenceOut evidence
+        com.jungwoo.project.memo.ai.evidence.EvidenceOut evidence,
+        /**
+         * (2026-11-19) 기간 계획 OFFER가 전제로 삼은 계획 합의 항목 번호 <b>제안</b>. 서버가 이 대화의 답 없는 "이번 초안" AI
+         * 제안이고 이 턴 전에 있던 것인지 확인한 것만 제안 카드에 보인다(PlanBriefService.markOffered). 없으면 null
+         */
+        List<Integer> premiseBriefIds
 ) {
 }

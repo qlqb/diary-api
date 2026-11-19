@@ -221,9 +221,11 @@ public class ScheduleImageImportService {
                 .conversationId(conversationId)
                 .userId(userId)
                 .role(MessageRole.USER)
-                .content("근무표 이미지에서 일정을 가져왔습니다.")
+                .content(com.jungwoo.project.memo.ai.ConversationMessages.SCHEDULE_IMPORT_PLACEHOLDER)
                 .idempotencyKey(request.getIdempotencyKey())
                 .status(MessageStatus.COMPLETED)
+                // 사용자가 쓴 글이 아니라 서버가 적은 안내다 — 계획의 사용자 발언으로 치지 않는다.
+                .messageKind(com.jungwoo.project.memo.ai.domain.MessageKind.ACTION_ONLY)
                 .build();
         aiMessageMapper.insert(userMessage);
 

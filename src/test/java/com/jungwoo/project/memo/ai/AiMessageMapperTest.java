@@ -128,4 +128,63 @@ class AiMessageMapperTest {
         aiMessageMapper.insert(message);
         return message;
     }
+
+    /**
+     * (2026-11-19) 메시지 종류는 저장한 그대로 읽힌다. 종류를 적지 않은 행(이 열이 생기기 전의 행과 같은 모양)은 null로 남는다 —
+     * 그 행을 버튼 메시지로 볼지는 읽는 쪽(ConversationMessages)이 내용으로 판정한다.
+     */
+    @Test
+    void messageKind_isStoredAndReadBack_andRowsWithoutKindStayNull() {
+        setUpConversation();
+        AiMessage withoutKind = insertMessage(MessageRole.USER, "종류 없이 저장한 메시지", MessageStatus.COMPLETED);
+        AiMessage button = AiMessage.builder().conversationId(conversationId).userId(TEST_USER_ID)
+                .role(MessageRole.USER).content(ConversationMessages.CREATE_PERIOD_PLAN_PLACEHOLDER)
+                .status(MessageStatus.COMPLETED)
+                .messageKind(com.jungwoo.project.memo.ai.domain.MessageKind.ACTION_ONLY).build();
+        aiMessageMapper.insert(button);
+        AiMessage typed = AiMessage.builder().conversationId(conversationId).userId(TEST_USER_ID)
+                .role(MessageRole.USER).content("웹서버는 jstl부터 역순으로")
+                .status(MessageStatus.COMPLETED)
+                .messageKind(com.jungwoo.project.memo.ai.domain.MessageKind.USER_TEXT).build();
+        aiMessageMapper.insert(typed);
+
+        List<AiMessage> all = aiMessageMapper.findByConversationIdAndUserId(conversationId, TEST_USER_ID);
+
+        assertThat(all).extracting(AiMessage::getMessageId)
+                .containsExactly(withoutKind.getMessageId(), button.getMessageId(), typed.getMessageId());
+        assertThat(all.get(0).getMessageKind()).isNull();
+        assertThat(all.get(1).getMessageKind()).isEqualTo(com.jungwoo.project.memo.ai.domain.MessageKind.ACTION_ONLY);
+        assertThat(all.get(2).getMessageKind()).isEqualTo(com.jungwoo.project.memo.ai.domain.MessageKind.USER_TEXT);
+        assertThat(all.stream().filter(m -> ConversationMessages.spokenByUser(m, null)).map(AiMessage::getContent))
+                .containsExactly("종류 없이 저장한 메시지", "웹서버는 jstl부터 역순으로");
+    }
+
+    /**
+     * (2026-11-19) 계획 지시문은 최근 메시지를 상한까지만 읽는다. 그보다 앞선 "사용자가 직접 한 말"이 몇 개인지 세어야
+     * 보지 못한 발언을 알릴 수 있다. 버튼 자리표시(새 행의 종류·옛 행의 문구)·실패한 메시지·AI 답변은 세지 않는다.
+     */
+    @Test
+    void countSpokenUserMessagesBefore_countsOnlyDeliveredUserText() {
+        setUpConversation();
+        insertMessage(MessageRole.USER, "첫 발언", MessageStatus.COMPLETED);
+        insertMessage(MessageRole.ASSISTANT, "AI 답변", MessageStatus.COMPLETED);
+        insertMessage(MessageRole.USER, "실패한 발언", MessageStatus.FAILED);
+        insertMessage(MessageRole.USER, ConversationMessages.CREATE_PERIOD_PLAN_PLACEHOLDER, MessageStatus.COMPLETED);
+        AiMessage button = AiMessage.builder().conversationId(conversationId).userId(TEST_USER_ID)
+                .role(MessageRole.USER).content("버튼만 누름").status(MessageStatus.COMPLETED)
+                .messageKind(com.jungwoo.project.memo.ai.domain.MessageKind.ACTION_ONLY).build();
+        aiMessageMapper.insert(button);
+        AiMessage typed = AiMessage.builder().conversationId(conversationId).userId(TEST_USER_ID)
+                .role(MessageRole.USER).content("둘째 발언").status(MessageStatus.COMPLETED)
+                .messageKind(com.jungwoo.project.memo.ai.domain.MessageKind.USER_TEXT).build();
+        aiMessageMapper.insert(typed);
+        AiMessage boundary = insertMessage(MessageRole.USER, "경계 메시지", MessageStatus.COMPLETED);
+
+        int before = aiMessageMapper.countSpokenUserMessagesBefore(conversationId, TEST_USER_ID,
+                boundary.getMessageId(), ConversationMessages.legacyPlaceholders());
+
+        assertThat(before).isEqualTo(2);
+        assertThat(aiMessageMapper.countSpokenUserMessagesBefore(conversationId, TEST_USER_ID,
+                typed.getMessageId(), ConversationMessages.legacyPlaceholders())).isEqualTo(1);
+    }
 }

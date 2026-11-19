@@ -36,7 +36,10 @@ public final class PlanPromptBlocks {
     /**
      * [상담 기록] — 사용자·AI 발화를 발화자와 함께, 오래된 것부터. 글자 예산 안에서 최근 것부터 담는다.
      *
-     * @param excludeMessageId 이번 생성 버튼 턴의 메시지(내용이 비어 있고 대화가 아니다)
+     * <p>싣는 기준은 {@link com.jungwoo.project.memo.ai.ConversationMessages#inTranscript}다: 전달된 메시지만(실패·처리 중인
+     * 메시지 제외), 사용자 쪽은 직접 한 말만. 이전 턴들의 버튼 자리표시 문구도 대화가 아니라서 예산을 쓰지 않는다.
+     *
+     * @param excludeMessageId 이번 생성 버튼 턴의 메시지. 버튼과 함께 보낸 글은 [사용자 지시]에 이미 있어 여기서는 뺀다
      */
     public static void appendTranscript(StringBuilder sb, List<AiMessage> messages, Long excludeMessageId,
                                         int budgetChars, ProvenanceCollector collector) {
@@ -44,7 +47,7 @@ public final class PlanPromptBlocks {
             return;
         }
         List<AiMessage> ordered = messages.stream()
-                .filter(m -> m.getContent() != null && !m.getContent().isBlank())
+                .filter(m -> com.jungwoo.project.memo.ai.ConversationMessages.inTranscript(m, null))
                 .filter(m -> !Objects.equals(m.getMessageId(), excludeMessageId))
                 .sorted(Comparator.comparing(AiMessage::getMessageId, Comparator.nullsFirst(Comparator.naturalOrder())))
                 .toList();
@@ -86,7 +89,10 @@ public final class PlanPromptBlocks {
         if (brief == null || brief.isEmpty()) {
             return;
         }
-        List<PlanBriefItem> pending = brief.pendingProposals();
+        // 버튼으로 이 계획에 승인된 AI 정리는 합의 쪽에 싣는다 — 같은 항목을 "답 없는 제안"으로 또 싣지 않는다.
+        java.util.Set<Integer> applied = applicable == null ? java.util.Set.of()
+                : applicable.stream().map(a -> a.item().id()).collect(java.util.stream.Collectors.toSet());
+        List<PlanBriefItem> pending = brief.pendingProposals().stream().filter(i -> !applied.contains(i.id())).toList();
         if ((applicable == null || applicable.isEmpty()) && pending.isEmpty()) {
             return;
         }
@@ -94,7 +100,7 @@ public final class PlanPromptBlocks {
                 .append("본문·최신 일정 때문에 바꿔야 하면 changes에 무엇을 왜 바꿨는지 적는다. 기간이 일부만 겹치는 합의는 원래 범위 안에서만 적용한다)\n");
         for (PlanBriefService.Applicable a : applicable == null ? List.<PlanBriefService.Applicable>of() : applicable) {
             PlanBriefItem item = a.item();
-            String text = PlanBriefService.agreedLine(item, a.note());
+            String text = PlanBriefService.agreedLine(item, a.note(), a.implicit());
             sb.append("- ").append(collector.mark(ProvenanceSourceType.PLAN_BRIEF, brief.briefId(), (long) brief.version(),
                     item.updatedAt(), ProvenanceRepresentation.EXCERPT,
                     ProvenanceCollector.value("itemId", item.id(), "kind", item.kind(), "speaker", item.speaker(),

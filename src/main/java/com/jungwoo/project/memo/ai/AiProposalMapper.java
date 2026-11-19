@@ -74,6 +74,13 @@ public interface AiProposalMapper {
     /** 아직 확정·폐기하지 않은 가장 최근 계획 초안(기간이 있는 제안). 상담의 [계획 상태]가 쓴다. */
     AiProposal findLatestOpenPlanProposal(@Param("userId") Long userId);
 
+    /**
+     * 초안들의 계획 기간(proposal_id·conversation_id·plan_start_date·plan_end_date만 채운다). 상담 합의가 묶인 초안 흐름이 어느
+     * 기간의 계획이었는지 한 번에 읽는다. 이 사용자의 것만 — 대화 소유는 호출부가 conversationId로 다시 확인한다.
+     */
+    java.util.List<AiProposal> findPlanPeriodsByIds(@Param("userId") Long userId,
+                                                    @Param("proposalIds") java.util.Collection<Long> proposalIds);
+
     /** 아직 확정·폐기되지 않은 계획 초안. 기억이 바뀌었을 때 어느 초안이 오래됐는지 찾는 데 쓴다. */
     java.util.List<AiProposal> findOpenPlanDraftsByUserId(@Param("userId") Long userId);
 

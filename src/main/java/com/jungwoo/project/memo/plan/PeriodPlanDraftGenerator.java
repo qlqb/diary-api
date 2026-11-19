@@ -784,6 +784,16 @@ public class PeriodPlanDraftGenerator {
                 .append(com.jungwoo.project.memo.course.textbook.BookKey.of(c)));
         // 진도·시험 범위·막힘을 고치면 같은 자료라도 다시 고른다(막힌 단원이 먼저 볼 후보가 된다).
         stateFingerprints(facts).forEach((id, fp) -> judgmentBasis.append("|st").append(id).append(':').append(fp));
+        /*
+         * (2026-11-19) 유효한 합의는 자료 선택에도 넘긴다 — 범위를 말한 발언이 지시문 예산 밖으로 밀려도 "어디서부터 볼지"가
+         * 자료 고르기에 닿게. 그래서 합의가 바뀌면 같은 자료라도 다시 고른다(지문에 넣는다). 아직 답하지 않은 AI 제안은
+         * 사용자의 뜻이 아니라서 넘기지 않는다.
+         */
+        List<String> agreedForSelection = agreedLinesOf(spec, facts);
+        if (!agreedForSelection.isEmpty()) {
+            // 문장 그대로 넣는다 — 지문 전체가 SHA-256으로 묶이므로 여기서 짧은 해시로 줄이면 충돌 여지만 생긴다.
+            judgmentBasis.append("|ag:").append(String.join("\n", agreedForSelection));
+        }
         EvidenceFingerprint fingerprint = EvidenceFingerprint.of(catalogs, availability.busyWindows(), capturedAt, spec.start(), spec.end(),
                 courses.stream().map(Course::getCourseId).toList(), spec.instruction(), excluded, requested.materialIds(),
                 judgmentBasis.toString());
@@ -813,6 +823,13 @@ public class PeriodPlanDraftGenerator {
             String scopeBlock = scopeSelectionBlock(scopes, catalogs);
             if (scopeBlock != null) {
                 selectionInstruction = (selectionInstruction == null ? "" : selectionInstruction + "\n\n") + scopeBlock;
+            }
+            if (!agreedForSelection.isEmpty()) {
+                StringBuilder agreedBlock = new StringBuilder(
+                        "[상담에서 합의한 것] (사용자가 말했거나 받아들인 것. 어느 범위부터 볼지·무엇을 뺄지는 이것을 따른다)\n");
+                agreedForSelection.forEach(l -> agreedBlock.append("- ").append(l).append('\n'));
+                selectionInstruction = (selectionInstruction == null ? "" : selectionInstruction + "\n\n")
+                        + agreedBlock.toString().stripTrailing();
             }
             selection = materialSelector.select(new PlanMaterialSelector.Request(
                     spec.userId(), generationId, spec.start(), spec.end(), capturedAt.toLocalDate(), selectionInstruction,
@@ -984,7 +1001,8 @@ public class PeriodPlanDraftGenerator {
         scopeReport = scopeReport.withStudyTime(null).withTime(condition, timeBudgetView);
         var checked = com.jungwoo.project.memo.plan.scope.ScopeChecks.check(scopeReport,
                 normalized.items().stream().map(com.jungwoo.project.memo.ai.dto.ProposalItem::courseId).toList(), modelReasons);
-        scopeReport = checked.report();
+        scopeReport = checked.report().withIntentWarnings(intentWarnings(spec, facts, scopeResult.scopes()));
+        logSkippedAgreements(spec, facts, generationId);
         if (checked.serverReason() != null) {
             finalStrategy = finalStrategy.withChanges(appended(finalStrategy.changes(),
                     new PlanStrategy.Change("필수 범위가 남은 채 '가능하면' 범위를 넣었다(서버 검증)", checked.serverReason())));
@@ -1050,6 +1068,105 @@ public class PeriodPlanDraftGenerator {
                 anchor), state), state, messagePhotoMapper, spec.userId());
     }
 
+    /** 이 초안에 적용되는 유효한 합의 줄(범위 추출의 참고와 자료 선택의 입력이 같은 것을 쓴다). 대화 출처가 아니면 비어 있다. */
+    private static List<String> agreedLinesOf(Spec spec, Facts facts) {
+        if (facts.brief() == null) {
+            return List.of();
+        }
+        Long flowRoot = spec.origin() == null ? null : spec.origin().flowRootProposalId();
+        return PlanBriefService.agreedLines(facts.brief().effectiveFor(spec.start(), spec.end(), flowRoot));
+    }
+
+    /**
+     * 사용자의 의도를 다 담지 못했을 수 있다는 경고. 지시문 머리말에 남은 손실(빠진 발언·잘린 발언)을 그대로 읽는다 —
+     * 다시 만든 초안도 저장된 같은 지시문을 쓰므로 같은 경고가 따라온다.
+     */
+    static List<com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning> utteranceWarnings(String instruction) {
+        var loss = com.jungwoo.project.memo.plan.scope.ConversationInstruction.lossOf(instruction);
+        List<com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning> out = new ArrayList<>();
+        if (loss.omitted() > 0) {
+            out.add(new com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning(
+                    com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning.UTTERANCES_OMITTED,
+                    "대화가 길어 앞선 발언 " + loss.omitted() + "개는 이 초안을 만들 때 보지 못했어요. 빠진 조건이 없는지 확인해 주세요."));
+        }
+        if (loss.truncated() > 0) {
+            out.add(new com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning(
+                    com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning.UTTERANCE_TRUNCATED,
+                    "길게 쓴 발언 " + loss.truncated() + "개는 뒷부분을 보지 못했어요. 뒤에 적은 조건이 반영됐는지 확인해 주세요."));
+        }
+        return out;
+    }
+
+    /**
+     * 초안에 실을 의도 경고 전부. "의도가 보존됐다"는 보장이 아니라 사용자가 확인해야 한다는 신호다.
+     * <ul>
+     *   <li>지시문에서 빠지거나 잘린 발언({@link #utteranceWarnings}).</li>
+     *   <li>SCOPE_NOT_READ — 상담에서 정리된 범위가 있는데(아직 사용자가 답하지 않아 생성기에 넘기지 못한 것) 범위 추출도 그
+     *       범위를 읽지 못했다. 과목을 아는 항목은 그 과목의 추출 범위가 없을 때, 과목을 모르는 항목(자료 원문을 실은 턴에서
+     *       만든 항목은 연결 과목이 비워진다)은 추출 결과가 통째로 비었을 때만 알린다 — 그 이상은 서버가 판단할 수 없다.</li>
+     *   <li>PARTIAL_AGREEMENT — 계획 기간의 일부에만 해당하는 합의가 실렸다. 모델에는 날짜 꼬리표를 붙여 넘기지만 날짜별로
+     *       지켜졌는지는 서버가 검증하지 않는다.</li>
+     * </ul>
+     */
+    static List<com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning> intentWarnings(
+            Spec spec, Facts facts, List<com.jungwoo.project.memo.plan.scope.RequestScope> scopes) {
+        List<com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning> out =
+                new ArrayList<>(utteranceWarnings(spec.instruction()));
+        if (facts == null || facts.brief() == null) {
+            return out;
+        }
+        Long flowRoot = spec.origin() == null ? null : spec.origin().flowRootProposalId();
+        Set<Long> readCourses = scopes == null ? Set.of() : scopes.stream()
+                .map(com.jungwoo.project.memo.plan.scope.RequestScope::courseId).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        boolean nothingRead = scopes == null || scopes.isEmpty();
+        List<String> unread = new ArrayList<>();
+        for (com.jungwoo.project.memo.ai.brief.PlanBriefItem item
+                : facts.brief().pendingScopesFor(spec.start(), spec.end(), flowRoot)) {
+            boolean missed = item.courseId() != null ? !readCourses.contains(item.courseId()) : nothingRead;
+            if (missed) {
+                unread.add(item.text());
+            }
+        }
+        if (!unread.isEmpty()) {
+            out.add(new com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning(
+                    com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning.SCOPE_NOT_READ,
+                    "상담에서 정리한 범위를 이 초안이 읽지 못했을 수 있어요: " + quoted(unread)
+                            + ". 항목이 그 범위에서 시작하는지 확인해 주세요."));
+        }
+        List<String> partial = new ArrayList<>();
+        for (PlanBriefService.Applicable a : facts.brief().effectiveFor(spec.start(), spec.end(), flowRoot)) {
+            if (a.note() != null) {
+                partial.add(a.item().text() + " (" + a.note() + ")");
+            }
+        }
+        if (!partial.isEmpty()) {
+            out.add(new com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning(
+                    com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning.PARTIAL_AGREEMENT,
+                    "계획 기간의 일부에만 해당하는 합의가 있어요: " + quoted(partial)
+                            + ". 해당하지 않는 날에 반영되지 않았는지 확인해 주세요."));
+        }
+        return out;
+    }
+
+    /** 경고 문장에 넣을 인용. 길면 앞의 둘만 보이고 나머지는 개수로 줄인다. */
+    private static String quoted(List<String> texts) {
+        String shown = texts.stream().limit(2).map(t -> "「" + t + "」").collect(Collectors.joining(", "));
+        return texts.size() > 2 ? shown + " 외 " + (texts.size() - 2) + "개" : shown;
+    }
+
+    /** 이 초안에 싣지 않은 합의를 사유별 개수로 한 줄 남긴다(문장·내용은 남기지 않는다). */
+    private void logSkippedAgreements(Spec spec, Facts facts, String generationId) {
+        if (facts == null || facts.brief() == null || !log.isDebugEnabled()) {
+            return;
+        }
+        Long flowRoot = spec.origin() == null ? null : spec.origin().flowRootProposalId();
+        Map<String, Integer> skipped = facts.brief().skippedFor(spec.start(), spec.end(), flowRoot);
+        if (!skipped.isEmpty()) {
+            log.debug("계획 합의 중 싣지 않은 것: workflowId={}, briefId={}, {}", generationId, facts.brief().briefId(), skipped);
+        }
+    }
+
     private com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.Result extractScopes(
             Spec spec, Facts facts, List<PlanMaterialContextService.CourseCatalog> catalogs, GenerationBudget budget,
             List<com.jungwoo.project.memo.plan.trace.PlanGenerationTraceService.Entry> traceEntries, String generationId,
@@ -1058,9 +1175,7 @@ public class PeriodPlanDraftGenerator {
             return new com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.Result(
                     com.jungwoo.project.memo.plan.scope.ScopeReport.SKIPPED, List.of(), null, null, null, "범위 추출기 없음");
         }
-        Long flowRoot = spec.origin() == null ? null : spec.origin().flowRootProposalId();
-        List<String> agreed = facts.brief() == null ? List.of()
-                : PlanBriefService.agreedLines(facts.brief().effectiveFor(spec.start(), spec.end(), flowRoot));
+        List<String> agreed = agreedLinesOf(spec, facts);
         long startedAt = System.currentTimeMillis();
         var result = scopeExtractor.extract(new com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.Request(
                 spec.userId(), generationId, spec.instruction(), agreed, catalogs, timeReference,

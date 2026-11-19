@@ -661,4 +661,298 @@ class PlanBriefServiceTest {
         assertThat(PlanBriefService.verbatim("2시간", "1/2시간")).isFalse();
         assertThat(PlanBriefService.verbatim("두 시간", "스물두 시간")).isFalse();
     }
+
+    // ===== (2026-11-19) 제안의 전제 표시와 버튼 승인(약한 승인) =====
+
+    private static final LocalDate SEP17 = LocalDate.of(2026, 9, 17);
+
+    private static PlanBriefItem pendingScope(int id, String text, String scope, Long sourceMessageId) {
+        return new PlanBriefItem(id, "SCOPE", text, "ASSISTANT", false, false, false, scope, sourceMessageId, null, null,
+                null, null, null, 1, List.of(), LocalDateTime.of(2026, 9, 17, 10, 0), null, null, SEP17, null);
+    }
+
+    private List<PlanBriefItem> savedItems(int version) {
+        ArgumentCaptor<String> saved = ArgumentCaptor.forClass(String.class);
+        verify(mapper).updateItems(eq(1L), eq(USER), eq(version), saved.capture(), anyString());
+        return service.parse(saved.getValue());
+    }
+
+    private static PlanBriefService.View viewAt(List<PlanBriefItem> items, LocalDateTime now) {
+        return new PlanBriefService.View(1L, CONV, 3, items, null, java.util.Map.of(), now, java.time.LocalTime.of(4, 0), 7);
+    }
+
+    @Test
+    void 제안의_전제로는_이_턴_전에_있던_답_없는_이번_초안_제안만_표시되고_그_카드의_기간이_함께_남는다() {
+        PlanBriefItem acceptedAlready = new PlanBriefItem(4, "SCOPE", "이미 받아들인 것", "ASSISTANT", true, false, false,
+                "THIS_DRAFT", 201L, 202L, null, null, null, null, 1, List.of(), null);
+        PlanBrief stored = brief(3, service.serialize(List.of(
+                pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L),
+                pendingScope(2, "이번 달은 영어를 뺀다", "PERIOD", 201L),
+                pendingScope(3, "방금 이 응답에서 만든 제안", "THIS_DRAFT", 301L),
+                acceptedAlready)));
+        when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(stored);
+        when(mapper.updateItems(eq(1L), eq(USER), eq(3), anyString(), anyString())).thenReturn(1);
+
+        // 모델이 낸 번호: 정상(1), 기간 합의(2), 같은 응답에서 만든 것(3), 이미 수락된 것(4), 없는 번호(99).
+        List<PlanBriefItem> offered = service.markOffered(USER, CONV, 301L, List.of(1, 2, 3, 4, 99), SEP17, SEP17);
+
+        assertThat(offered).extracting(PlanBriefItem::id).containsExactly(1);
+        List<PlanBriefItem> items = savedItems(3);
+        assertThat(items.get(0).offers()).containsExactly(new PlanBriefItem.OfferMark(301L, SEP17, SEP17));
+        assertThat(items.get(0).accepted()).isFalse();
+        assertThat(items.subList(1, 4)).allSatisfy(i -> assertThat(i.offers()).isEmpty());
+    }
+
+    @Test
+    void 카드의_기간을_모르면_전제로_표시하지_않는다() {
+        assertThat(service.markOffered(USER, CONV, 301L, List.of(1), null, SEP17)).isEmpty();
+        verify(mapper, org.mockito.Mockito.never()).findByConversationIdAndUserId(anyLong(), anyLong());
+    }
+
+    @Test
+    void 버튼을_누르면_그_제안이_보여_준_항목에만_그_카드의_기간에_대한_약한_승인이_남고_수락됨으로_바뀌지_않는다() {
+        PlanBrief stored = brief(4, service.serialize(List.of(
+                pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L).offeredBy(301L, SEP17, SEP17),
+                pendingScope(2, "다른 제안 카드가 보여 준 것", "THIS_DRAFT", 201L).offeredBy(250L, SEP17, SEP17),
+                pendingScope(3, "어느 카드에도 보인 적 없는 것", "THIS_DRAFT", 201L))));
+        when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(stored);
+        when(mapper.updateItems(eq(1L), eq(USER), eq(4), anyString(), anyString())).thenReturn(1);
+
+        int accepted = service.acceptOffered(USER, CONV, 301L, 400L, SEP17, SEP17);
+
+        assertThat(accepted).isEqualTo(1);
+        List<PlanBriefItem> items = savedItems(4);
+        PlanBriefItem first = items.get(0);
+        assertThat(first.implicitApprovals()).containsExactly(new PlanBriefItem.ImplicitApproval(301L, 400L, SEP17, SEP17));
+        // 말로 받아들인 것이 아니다 — 수락·작성자·근거는 그대로이고, 일반적으로는 여전히 답을 기다리는 제안이다.
+        assertThat(first.accepted()).isFalse();
+        assertThat(first.effective()).isFalse();
+        assertThat(first.pendingProposal()).isTrue();
+        assertThat(first.speaker()).isEqualTo("ASSISTANT");
+        assertThat(first.grounded()).isFalse();
+        assertThat(items.get(1).implicitApprovals()).isEmpty();
+        assertThat(items.get(2).implicitApprovals()).isEmpty();
+        // 계획 호출에는 말로 수락한 것과 구분해 적힌다.
+        assertThat(PlanBriefService.agreedLine(first, null, true)).contains("계획 만들기 버튼으로 이 계획에 승인함")
+                .doesNotContain("사용자가 말함").doesNotContain("수락함");
+    }
+
+    @Test
+    void 버튼_승인은_누른_카드의_기간과_정확히_같은_계획에만_적용된다() {
+        PlanBriefItem approved = pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L)
+                .offeredBy(301L, LocalDate.of(2026, 9, 14), LocalDate.of(2026, 9, 20));
+        approved = approved.withImplicitApproval(approved.offerMark(301L), 400L);
+        PlanBriefService.View view = viewAt(List.of(approved), LocalDateTime.of(2026, 9, 17, 12, 0));
+
+        // 같은 기간: 적용. 다시 생성, 버리고 재요청에도 남는다(흐름과 무관).
+        assertThat(view.effectiveFor(LocalDate.of(2026, 9, 14), LocalDate.of(2026, 9, 20), null))
+                .singleElement().satisfies(a -> {
+                    assertThat(a.implicit()).isTrue();
+                    assertThat(a.note()).isNull();
+                });
+        assertThat(view.effectiveFor(LocalDate.of(2026, 9, 14), LocalDate.of(2026, 9, 20), 999L)).hasSize(1);
+        // 그 안의 더 좁은 기간, 일부만 겹치는 기간, 더 넓은 기간, 다른 주: 적용 안 됨.
+        assertThat(view.effectiveFor(LocalDate.of(2026, 9, 16), LocalDate.of(2026, 9, 18), null)).isEmpty();
+        assertThat(view.effectiveFor(LocalDate.of(2026, 9, 18), LocalDate.of(2026, 9, 23), null)).isEmpty();
+        assertThat(view.effectiveFor(LocalDate.of(2026, 9, 7), LocalDate.of(2026, 9, 27), null)).isEmpty();
+        assertThat(view.effectiveFor(LocalDate.of(2026, 9, 21), LocalDate.of(2026, 9, 27), null)).isEmpty();
+        // 적용되지 않는 계획에서는 여전히 답을 기다리는 범위 제안이다(놓친 범위 경고의 근거).
+        assertThat(view.pendingScopesFor(LocalDate.of(2026, 9, 14), LocalDate.of(2026, 9, 20), null)).isEmpty();
+        assertThat(view.skippedFor(LocalDate.of(2026, 9, 14), LocalDate.of(2026, 9, 20), null)).isEmpty();
+        assertThat(view.skippedFor(LocalDate.of(2026, 9, 21), LocalDate.of(2026, 9, 27), null)).containsEntry("NOT_ACCEPTED", 1);
+    }
+
+    /**
+     * 말로 받아들인 합의와 달리 버튼 승인은 자정을 넘겨 다음 날 계획으로 넘어가지 않는다 — 그 요청이 같은 계획의 연속인지 서버가
+     * 알 수 없다. 연속이라면 그날의 제안 카드가 전제를 다시 보여 주고, 사용자가 누르면 그날의 승인이 따로 생긴다.
+     */
+    @Test
+    void 버튼_승인은_자정을_넘긴_다음_날의_계획으로_넘어가지_않고_그날의_카드로_다시_승인된다() {
+        PlanBriefItem approved = pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L).offeredBy(301L, SEP17, SEP17);
+        approved = approved.withImplicitApproval(approved.offerMark(301L), 400L);
+        LocalDate next = SEP17.plusDays(1);
+
+        assertThat(viewAt(List.of(approved), next.atTime(0, 10)).effectiveFor(next, next, null)).isEmpty();
+        assertThat(viewAt(List.of(approved), next.atTime(0, 10)).pendingScopesFor(next, next, null)).hasSize(1);
+
+        // 다음 날의 제안 카드가 같은 전제를 다시 보여 주고 사용자가 눌렀다.
+        PlanBriefItem again = approved.offeredBy(310L, next, next);
+        again = again.withImplicitApproval(again.offerMark(310L), 410L);
+        assertThat(viewAt(List.of(again), next.atTime(0, 20)).effectiveFor(next, next, null))
+                .singleElement().satisfies(a -> assertThat(a.note()).isNull());
+        // 전날의 승인도 그대로 남아 있다.
+        assertThat(viewAt(List.of(again), next.atTime(0, 20)).effectiveFor(SEP17, SEP17, null)).hasSize(1);
+    }
+
+    @Test
+    void 승인_기록은_개수가_많아져도_지워지지_않아_처음_승인한_기간의_계획을_다시_만들_때도_남는다() {
+        PlanBriefItem item = pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L);
+        for (int day = 0; day < 31; day++) {
+            LocalDate date = SEP17.plusDays(day);
+            item = item.offeredBy(1000L + day, date, date);
+            item = item.withImplicitApproval(item.offerMark(1000L + day), 2000L + day);
+        }
+
+        assertThat(item.implicitApprovals()).hasSize(31);
+        assertThat(viewAt(List.of(item), SEP17.plusDays(31).atTime(9, 0)).effectiveFor(SEP17, SEP17, null)).hasSize(1);
+        assertThat(viewAt(List.of(item), SEP17.plusDays(31).atTime(9, 0))
+                .effectiveFor(SEP17.plusDays(30), SEP17.plusDays(30), null)).hasSize(1);
+    }
+
+    @Test
+    void 요청이_실어_온_기간이_그_카드의_기간과_다르면_아무것도_승인하지_않는다() {
+        PlanBrief stored = brief(5, service.serialize(List.of(
+                pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L).offeredBy(301L, SEP17, SEP17))));
+        when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(stored);
+
+        // 같은 대화의 제안 id에 다른 기간을 조합한 요청.
+        assertThat(service.acceptOffered(USER, CONV, 301L, 400L, SEP17, SEP17.plusDays(6))).isZero();
+        assertThat(service.acceptOffered(USER, CONV, 301L, 400L, null, null)).isZero();
+        verify(mapper, org.mockito.Mockito.never()).updateItems(anyLong(), anyLong(), anyInt(), anyString(), anyString());
+    }
+
+    @Test
+    void 서로_다른_기간의_두_카드를_차례로_누르면_기간마다_승인이_따로_남는다() {
+        LocalDate nextWeekStart = LocalDate.of(2026, 9, 21);
+        LocalDate nextWeekEnd = LocalDate.of(2026, 9, 27);
+        PlanBriefItem shownTwice = pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L)
+                .offeredBy(301L, SEP17, SEP17).offeredBy(305L, nextWeekStart, nextWeekEnd);
+        PlanBrief afterOffers = brief(6, service.serialize(List.of(shownTwice)));
+        PlanBriefItem afterA = shownTwice.withImplicitApproval(shownTwice.offerMark(301L), 400L);
+        PlanBrief afterFirstClick = brief(7, service.serialize(List.of(afterA)));
+        when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(afterOffers, afterFirstClick);
+        when(mapper.updateItems(eq(1L), eq(USER), anyInt(), anyString(), anyString())).thenReturn(1);
+
+        assertThat(service.acceptOffered(USER, CONV, 301L, 400L, SEP17, SEP17)).isEqualTo(1);
+        assertThat(service.acceptOffered(USER, CONV, 305L, 410L, nextWeekStart, nextWeekEnd)).isEqualTo(1);
+
+        List<PlanBriefItem> items = savedItems(7);
+        assertThat(items.get(0).implicitApprovals()).containsExactly(
+                new PlanBriefItem.ImplicitApproval(301L, 400L, SEP17, SEP17),
+                new PlanBriefItem.ImplicitApproval(305L, 410L, nextWeekStart, nextWeekEnd));
+        PlanBriefService.View view = viewAt(items, LocalDateTime.of(2026, 9, 17, 12, 0));
+        assertThat(view.effectiveFor(SEP17, SEP17, null)).hasSize(1);
+        assertThat(view.effectiveFor(nextWeekStart, nextWeekEnd, null)).hasSize(1);
+        assertThat(view.effectiveFor(LocalDate.of(2026, 9, 28), LocalDate.of(2026, 10, 4), null)).isEmpty();
+    }
+
+    /** 두 탭에서 A, B 순으로 같은 기간의 제안을 받았다. 나중 제안이 앞선 제안의 표시를 지우지 않는다. */
+    @Test
+    void 나중_제안이_같은_항목을_보여_줘도_앞선_제안_카드의_버튼으로_승인된다() {
+        PlanBriefItem both = pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L)
+                .offeredBy(301L, SEP17, SEP17).offeredBy(305L, SEP17, SEP17);
+        PlanBrief stored = brief(10, service.serialize(List.of(both)));
+        when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(stored);
+        when(mapper.updateItems(eq(1L), eq(USER), eq(10), anyString(), anyString())).thenReturn(1);
+
+        assertThat(service.acceptOffered(USER, CONV, 301L, 400L, SEP17, SEP17)).isEqualTo(1);
+    }
+
+    @Test
+    void 제안을_본_뒤_거절하거나_지우거나_고친_항목은_버튼으로_승인되지_않고_이미_남은_승인도_효력을_잃는다() {
+        PlanBriefItem offered = pendingScope(1, "고치기 전 문장", "THIS_DRAFT", 201L).offeredBy(301L, SEP17, SEP17);
+        PlanBriefItem approved = offered.withImplicitApproval(offered.offerMark(301L), 400L);
+        PlanBriefItem rejected = approved.withRejected(LocalDateTime.of(2026, 9, 17, 11, 0));
+        PlanBriefItem removed = approved.withRemoved(LocalDateTime.of(2026, 9, 17, 11, 0));
+        // 문장을 고치면 표시와 승인이 지워진다 — 사용자가 본 것은 고치기 전 문장이다.
+        PlanBriefItem revised = approved.revised("고친 뒤 문장", null, null, null, null, LocalDateTime.of(2026, 9, 17, 11, 0));
+        assertThat(revised.offers()).isEmpty();
+        assertThat(revised.implicitApprovals()).isEmpty();
+
+        for (PlanBriefItem changed : List.of(rejected, removed, revised)) {
+            assertThat(viewAt(List.of(changed), LocalDateTime.of(2026, 9, 17, 12, 0)).effectiveFor(SEP17, SEP17, null))
+                    .isEmpty();
+        }
+        PlanBrief stored = brief(5, service.serialize(List.of(
+                offered.withRejected(LocalDateTime.of(2026, 9, 17, 11, 0)),
+                pendingScope(2, "지운 것", "THIS_DRAFT", 201L).offeredBy(301L, SEP17, SEP17)
+                        .withRemoved(LocalDateTime.of(2026, 9, 17, 11, 0)))));
+        when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(stored);
+        assertThat(service.acceptOffered(USER, CONV, 301L, 400L, SEP17, SEP17)).isZero();
+        verify(mapper, org.mockito.Mockito.never()).updateItems(anyLong(), anyLong(), anyInt(), anyString(), anyString());
+    }
+
+    @Test
+    void 같은_카드를_다시_눌러도_승인이_늘지_않고_요청에_제안_메시지가_없으면_아무것도_승인하지_않는다() {
+        PlanBriefItem offered = pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L).offeredBy(301L, SEP17, SEP17);
+        PlanBrief stored = brief(6, service.serialize(List.of(offered.withImplicitApproval(offered.offerMark(301L), 400L))));
+        when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(stored);
+
+        assertThat(service.acceptOffered(USER, CONV, 301L, 401L, SEP17, SEP17)).isZero();
+        assertThat(service.acceptOffered(USER, CONV, null, 401L, SEP17, SEP17)).isZero();
+        verify(mapper, org.mockito.Mockito.never()).updateItems(anyLong(), anyLong(), anyInt(), anyString(), anyString());
+    }
+
+    @Test
+    void 저장이_다른_요청과_부딪치면_다시_읽어_같은_검사를_거친다() {
+        PlanBrief first = brief(7, service.serialize(List.of(
+                pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L).offeredBy(301L, SEP17, SEP17),
+                pendingScope(2, "센서활용은 적외선 센서부터 본다", "THIS_DRAFT", 201L).offeredBy(301L, SEP17, SEP17))));
+        // 그 사이 사용자가 2번을 거절했다.
+        PlanBrief second = brief(8, service.serialize(List.of(
+                pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L).offeredBy(301L, SEP17, SEP17),
+                pendingScope(2, "센서활용은 적외선 센서부터 본다", "THIS_DRAFT", 201L).offeredBy(301L, SEP17, SEP17)
+                        .withRejected(LocalDateTime.of(2026, 9, 17, 11, 0)))));
+        when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(first, second);
+        when(mapper.updateItems(eq(1L), eq(USER), eq(7), anyString(), anyString())).thenReturn(0);
+        when(mapper.updateItems(eq(1L), eq(USER), eq(8), anyString(), anyString())).thenReturn(1);
+
+        int accepted = service.acceptOffered(USER, CONV, 301L, 400L, SEP17, SEP17);
+
+        assertThat(accepted).isEqualTo(1);
+        List<PlanBriefItem> items = savedItems(8);
+        assertThat(items.get(0).implicitApprovals()).hasSize(1);
+        assertThat(items.get(1).implicitApprovals()).isEmpty();
+        assertThat(items.get(1).rejected()).isTrue();
+    }
+
+    @Test
+    void 제안_표시와_승인이_없는_옛_저장본은_그대로_읽히고_새_표시는_저장과_초안_묶기_뒤에도_남는다() {
+        String legacy = "[{\"id\":1,\"kind\":\"SCOPE\",\"text\":\"옛 합의\",\"speaker\":\"ASSISTANT\",\"accepted\":true,"
+                + "\"rejected\":false,\"removed\":false,\"scope\":\"THIS_DRAFT\",\"revision\":1,\"history\":[]}]";
+        PlanBriefItem old = service.parse(legacy).get(0);
+        assertThat(old.accepted()).isTrue();
+        assertThat(old.offers()).isEmpty();
+        assertThat(old.implicitApprovals()).isEmpty();
+        assertThat(PlanBriefService.agreedLine(old, null)).contains("AI 제안을 사용자가 수락함");
+
+        PlanBriefItem offered = pendingScope(2, "버튼으로 승인", "THIS_DRAFT", 201L).offeredBy(301L, SEP17, SEP17);
+        PlanBriefItem implicit = offered.withImplicitApproval(offered.offerMark(301L), 400L);
+        PlanBriefItem back = service.parse(service.serialize(List.of(implicit))).get(0);
+        assertThat(back.offers()).containsExactly(new PlanBriefItem.OfferMark(301L, SEP17, SEP17));
+        assertThat(back.implicitApprovals()).containsExactly(new PlanBriefItem.ImplicitApproval(301L, 400L, SEP17, SEP17));
+        // 초안에 묶어도 표시와 승인이 사라지지 않는다.
+        PlanBriefItem bound = back.bound(88L, LocalDate.of(2026, 9, 14), LocalDate.of(2026, 9, 20), LocalDateTime.now());
+        assertThat(bound.flowProposalId()).isEqualTo(88L);
+        assertThat(bound.implicitApprovals()).hasSize(1);
+    }
+
+    @Test
+    void 기간_합의는_전제로_표시되지_않고_버튼으로_승인되지도_않는다() {
+        assertThat(pendingScope(9, "이번 달은 영어를 뺀다", "PERIOD", 201L).offeredBy(301L, SEP17, SEP17).offers()).isEmpty();
+        // 저장본이 어떤 경로로든 표시를 갖고 있어도 승인 단계가 다시 거른다.
+        PlanBriefItem period = new PlanBriefItem(1, "EXCLUDE", "이번 달은 영어를 뺀다", "ASSISTANT", false, false, false,
+                "PERIOD", 201L, null, null, null, null, null, 1, List.of(), null, LocalDate.of(2026, 9, 1),
+                LocalDate.of(2026, 9, 30), SEP17, null, null, null, null, null,
+                List.of(new PlanBriefItem.OfferMark(301L, SEP17, SEP17)), List.of());
+        PlanBrief stored = brief(9, service.serialize(List.of(period)));
+        when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(stored);
+
+        assertThat(service.acceptOffered(USER, CONV, 301L, 400L, SEP17, SEP17)).isZero();
+    }
+
+    @Test
+    void 기억하는_제안_수를_넘기면_오래된_제안의_카드는_아무것도_승인하지_않는다() {
+        PlanBriefItem item = pendingScope(1, "웹서버는 JSTL부터 역순으로 본다", "THIS_DRAFT", 201L);
+        for (long offer = 1000; offer < 1000 + PlanBriefItem.MAX_OFFERS_REMEMBERED + 1; offer++) {
+            item = item.offeredBy(offer, SEP17, SEP17);
+        }
+        assertThat(item.offers()).hasSize(PlanBriefItem.MAX_OFFERS_REMEMBERED);
+        assertThat(item.offerMark(1000L)).isNull();
+        PlanBrief stored = brief(11, service.serialize(List.of(item)));
+        when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(stored);
+
+        // 보이지 않은 전제를 승인하는 쪽으로 틀리지 않는다 — 승인 없이 계획만 만들어진다.
+        assertThat(service.acceptOffered(USER, CONV, 1000L, 400L, SEP17, SEP17)).isZero();
+    }
 }

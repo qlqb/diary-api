@@ -79,6 +79,7 @@ class PlanConnectionFlowTest {
 
     private static AiMessage message(long id, MessageRole role, String content) {
         return AiMessage.builder().messageId(id).conversationId(CONV).userId(USER).role(role).content(content)
+                .status(com.jungwoo.project.memo.ai.domain.MessageStatus.COMPLETED)
                 .createdAt(LocalDateTime.of(2026, 9, 13, 9, 0).plusMinutes(id)).build();
     }
 
@@ -293,5 +294,162 @@ class PlanConnectionFlowTest {
         assertThat(generated.strategy().keptDecisions()).containsExactly("자료구조 복구 우선");
         assertThat(generated.provenance().providedSources())
                 .anyMatch(s -> s.sourceType() == ProvenanceSourceType.NEXT_CLASS && s.sourceId() == 9L);
+    }
+
+    /**
+     * (2026-11-19) 유효한 합의는 자료 선택에도 넘긴다 — 범위를 말한 발언이 지시문 예산 밖으로 밀려도 "어디서부터 볼지"가 자료
+     * 고르기에 닿게. 그래서 합의가 바뀌면 자료·일정이 그대로여도 선택을 재사용하지 않는다. 아직 답하지 않은 AI 제안은 사용자의
+     * 뜻이 아니라서 자료 선택에 넘기지 않는다.
+     */
+    @Test
+    void 유효한_합의는_자료_선택에도_실리고_합의가_바뀌면_선택을_재사용하지_않는다() {
+        when(f.briefService.load(USER, CONV)).thenReturn(new PlanBriefService.View(5L, CONV, 3, List.of(
+                briefItem(1, "SCOPE", "웹서버는 JSTL부터 역순으로 본다", "USER", true, "THIS_DRAFT"),
+                briefItem(2, "SCOPE", "네트워크는 뺀다", "ASSISTANT", false, "THIS_DRAFT")), null));
+
+        Generated first = f.generate(f.spec(null, conversationOrigin()), PeriodPlanDraftGenerator.Options.none());
+
+        assertThat(f.selectionPrompts()).hasSize(1);
+        assertThat(f.selectionPrompts().get(0)).contains("[상담에서 합의한 것]").contains("웹서버는 JSTL부터 역순으로 본다")
+                .doesNotContain("네트워크는 뺀다");
+        PlanRequestContext previous = new PlanRequestContext(PlanRequestContext.VERSION, "CONVERSATION", START, END,
+                PlanIntensity.NORMAL, null, null, List.of(), List.of(), List.of(), List.of(), null, List.of(), CONV,
+                "req-0", 5L, 3, 77L, first.extras().evidence(), null);
+        f.calls.clear();
+
+        Generated same = f.generate(f.spec(null, conversationOrigin()), new PeriodPlanDraftGenerator.Options(previous, null));
+
+        assertThat(f.selectionPrompts()).isEmpty();
+        assertThat(same.extras().selectionReused()).isTrue();
+        f.calls.clear();
+
+        when(f.briefService.load(USER, CONV)).thenReturn(new PlanBriefService.View(5L, CONV, 4, List.of(
+                briefItem(1, "SCOPE", "웹서버는 쿠키·세션부터 본다", "USER", true, "THIS_DRAFT")), null));
+
+        Generated changed = f.generate(f.spec(null, conversationOrigin()), new PeriodPlanDraftGenerator.Options(previous, null));
+
+        assertThat(f.selectionPrompts()).hasSize(1);
+        assertThat(f.selectionPrompts().get(0)).contains("웹서버는 쿠키·세션부터 본다");
+        assertThat(changed.extras().selectionReused()).isFalse();
+    }
+
+    // ===== (2026-11-19) 의도 경고와 (대화, 계획 기간)에 묶인 합의 =====
+
+    private static PlanBriefItem scopeItem(int id, String text, String speaker, boolean accepted, Long flow, Long courseId) {
+        return new PlanBriefItem(id, "SCOPE", text, speaker, accepted, false, false, "THIS_DRAFT", 100L,
+                accepted ? 100L : null, null, null, courseId, null, 1, List.of(), LocalDateTime.of(2026, 9, 13, 10, 0),
+                null, null, LocalDate.of(2026, 9, 13), flow);
+    }
+
+    private static PlanBriefService.View viewWithFlows(List<PlanBriefItem> items,
+                                                       java.util.Map<Long, com.jungwoo.project.memo.ai.brief.BriefApplicability.Period> flows) {
+        return new PlanBriefService.View(5L, CONV, 3, items, null, flows, LocalDateTime.of(2026, 9, 13, 18, 0),
+                java.time.LocalTime.of(4, 0), 7);
+    }
+
+    private static List<String> warningCodes(Generated generated) {
+        return generated.extras().scopeReport().intentWarnings().stream()
+                .map(com.jungwoo.project.memo.plan.scope.ScopeReport.IntentWarning::code).toList();
+    }
+
+    /**
+     * 대화 2170의 모양이다: 범위 합의가 예전 초안(55)에 묶여 있고, 대화에서 다시 만드는 초안은 새 흐름이다. 같은 기간이므로
+     * 합의는 계획 호출과 자료 선택에 그대로 실린다.
+     */
+    @Test
+    void 다른_흐름에_묶인_합의도_같은_대화의_같은_기간이면_계획과_자료_선택에_실린다() {
+        when(f.briefService.load(USER, CONV)).thenReturn(viewWithFlows(
+                List.of(scopeItem(1, "웹서버는 JSTL부터 역순으로 본다", "USER", true, 55L, null)),
+                java.util.Map.of(55L, new com.jungwoo.project.memo.ai.brief.BriefApplicability.Period(START, END))));
+
+        Generated generated = f.generate(f.spec(null, conversationOrigin()), PeriodPlanDraftGenerator.Options.none());
+
+        assertThat(f.planPrompt()).contains("[상담에서 합의한 것]").contains("웹서버는 JSTL부터 역순으로 본다");
+        assertThat(f.selectionPrompts().get(0)).contains("웹서버는 JSTL부터 역순으로 본다");
+        assertThat(warningCodes(generated)).isEmpty();
+    }
+
+    @Test
+    void 아직_답하지_않은_범위_제안이_있는데_범위를_읽지_못하면_초안에_경고가_실린다() {
+        when(f.briefService.load(USER, CONV)).thenReturn(viewWithFlows(
+                List.of(scopeItem(1, "센서활용은 적외선 센서 활용부터 역순으로 본다", "ASSISTANT", false, 55L, null)),
+                java.util.Map.of(55L, new com.jungwoo.project.memo.ai.brief.BriefApplicability.Period(START, END))));
+
+        Generated generated = f.generate(f.spec(null, conversationOrigin()), PeriodPlanDraftGenerator.Options.none());
+
+        assertThat(warningCodes(generated)).containsExactly("SCOPE_NOT_READ");
+        assertThat(generated.extras().scopeReport().intentWarnings().get(0).message())
+                .contains("센서활용은 적외선 센서 활용부터 역순으로 본다");
+        // 대기 중인 제안은 사용자의 뜻이 아니라서 자료 선택에는 넘기지 않는다.
+        assertThat(f.selectionPrompts().get(0)).doesNotContain("[상담에서 합의한 것]");
+    }
+
+    @Test
+    void 다른_기간에_묶인_범위_제안은_이_초안의_경고가_되지_않는다() {
+        when(f.briefService.load(USER, CONV)).thenReturn(viewWithFlows(
+                List.of(scopeItem(1, "지난주 계획의 범위", "ASSISTANT", false, 55L, null)),
+                java.util.Map.of(55L, new com.jungwoo.project.memo.ai.brief.BriefApplicability.Period(
+                        START.minusDays(7), END.minusDays(7)))));
+
+        Generated generated = f.generate(f.spec(null, conversationOrigin()), PeriodPlanDraftGenerator.Options.none());
+
+        assertThat(warningCodes(generated)).isEmpty();
+    }
+
+    @Test
+    void 계획_기간의_일부에만_해당하는_합의는_날짜_꼬리표와_함께_실리고_경고가_붙는다() {
+        when(f.briefService.load(USER, CONV)).thenReturn(viewWithFlows(
+                List.of(scopeItem(1, "웹서버는 JSTL부터 역순으로 본다", "USER", true, 55L, null)),
+                java.util.Map.of(55L, new com.jungwoo.project.memo.ai.brief.BriefApplicability.Period(START, START))));
+
+        Generated generated = f.generate(f.spec(null, conversationOrigin()), PeriodPlanDraftGenerator.Options.none());
+
+        assertThat(f.planPrompt()).contains("원래 " + START + "~" + START + "에만 적용");
+        assertThat(warningCodes(generated)).containsExactly("PARTIAL_AGREEMENT");
+    }
+
+    @Test
+    void 지시문에서_빠지거나_잘린_발언이_있으면_초안에_경고가_실리고_세_단계가_같은_지시문을_받는다() {
+        String instruction = com.jungwoo.project.memo.plan.scope.ConversationInstruction.build(
+                List.of("가".repeat(50), "웹서버는 jstl부터 역순으로 " + "나".repeat(40), "보통으로 해줘"), 60, 30).text();
+
+        Generated generated = f.generate(f.spec(instruction, conversationOrigin()), PeriodPlanDraftGenerator.Options.none());
+
+        assertThat(warningCodes(generated)).containsExactly("UTTERANCES_OMITTED", "UTTERANCE_TRUNCATED");
+        // 자료 선택과 계획 호출이 같은 지시문(같은 사용자 발언 집합)을 받는다.
+        assertThat(f.selectionPrompts().get(0)).contains("웹서버는 jstl부터 역순으로").contains("보통으로 해줘");
+        assertThat(f.planPrompt()).contains("[사용자 지시]").contains("웹서버는 jstl부터 역순으로").contains("보통으로 해줘");
+    }
+
+    /**
+     * 계획 만들기 버튼으로 이 기간의 계획에 승인된 AI 정리는 합의로 계획 호출과 자료 선택에 실린다. 말로 수락한 것과 구분해
+     * 적히고, 같은 항목이 "답 없는 제안"으로 한 번 더 실리지 않는다. 다른 기간의 계획에서는 여전히 답을 기다리는 제안이다.
+     */
+    @Test
+    void 버튼으로_이_계획에_승인된_AI_정리는_합의로_실리고_다른_기간의_계획에는_실리지_않는다() {
+        PlanBriefItem offered = scopeItem(1, "웹서버는 JSTL부터 역순으로 본다", "ASSISTANT", false, null, null)
+                .offeredBy(900L, START, END);
+        PlanBriefItem approved = offered.withImplicitApproval(offered.offerMark(900L), 901L);
+        when(f.briefService.load(USER, CONV)).thenReturn(viewWithFlows(List.of(approved), java.util.Map.of()));
+
+        Generated generated = f.generate(f.spec(null, conversationOrigin()), PeriodPlanDraftGenerator.Options.none());
+
+        assertThat(f.planPrompt()).contains("웹서버는 JSTL부터 역순으로 본다 (AI 정리 — 사용자가 계획 만들기 버튼으로 이 계획에 승인함")
+                .doesNotContain("(AI 제안, 답 없음)");
+        assertThat(f.selectionPrompts().get(0)).contains("웹서버는 JSTL부터 역순으로 본다");
+        assertThat(warningCodes(generated)).isEmpty();
+
+        // 다른 기간의 카드에서 승인된 것이면 이 초안에서는 여전히 답 없는 제안이고, 범위를 읽지 못했다는 경고의 근거가 된다.
+        PlanBriefItem otherWeek = scopeItem(1, "웹서버는 JSTL부터 역순으로 본다", "ASSISTANT", false, null, null)
+                .offeredBy(900L, START.plusDays(7), END.plusDays(7));
+        otherWeek = otherWeek.withImplicitApproval(otherWeek.offerMark(900L), 901L);
+        when(f.briefService.load(USER, CONV)).thenReturn(viewWithFlows(List.of(otherWeek), java.util.Map.of()));
+        f.calls.clear();
+
+        Generated other = f.generate(f.spec(null, conversationOrigin()), PeriodPlanDraftGenerator.Options.none());
+
+        assertThat(f.planPrompt()).contains("(AI 제안, 답 없음)").doesNotContain("계획 만들기 버튼으로");
+        assertThat(f.selectionPrompts().get(0)).doesNotContain("[상담에서 합의한 것]");
+        assertThat(warningCodes(other)).containsExactly("SCOPE_NOT_READ");
     }
 }

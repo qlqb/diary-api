@@ -20,6 +20,9 @@ import java.util.List;
  * 몰라도 라벨과 버튼은 그대로 그리고 CREATE_PROPOSAL로 보내므로 즉시 깨지지 않는다.
  *
  * @param courseIds 비어 있으면 활성 프로젝트 전체.
+ * @param premises  (2026-11-19) 이 기간 계획 제안이 전제로 삼은 상담 합의 항목 — 아직 사용자가 답하지 않은 AI 정리 중 서버가
+ *                  확인한 것. 화면은 버튼 위에 이 문장들을 보여 준다. 사용자가 그 카드의 버튼을 누르면(요청의 offerMessageId)
+ *                  보인 항목만 이번 계획에 한해 승인된다. 없으면 빈 목록
  */
 public record OfferAction(
         String type,
@@ -27,18 +30,31 @@ public record OfferAction(
         LocalDate periodStartDate,
         LocalDate periodEndDate,
         PlanIntensity intensity,
-        List<Long> courseIds
+        List<Long> courseIds,
+        List<Premise> premises
 ) {
+    public OfferAction {
+        premises = premises == null ? List.of() : List.copyOf(premises);
+    }
+
+    /** 제안 카드에 보일 전제 하나(합의 항목 번호와 문장). */
+    public record Premise(int id, String text) {
+    }
+
+    public OfferAction withPremises(List<Premise> shown) {
+        return new OfferAction(type, label, periodStartDate, periodEndDate, intensity, courseIds, shown);
+    }
+
     public static final String TYPE_CREATE_PROPOSAL = "CREATE_PROPOSAL";
     public static final String TYPE_CREATE_PERIOD_PLAN = "CREATE_PERIOD_PLAN";
 
     public static OfferAction createProposal(String label, LocalDate periodStartDate, LocalDate periodEndDate) {
-        return new OfferAction(TYPE_CREATE_PROPOSAL, label, periodStartDate, periodEndDate, null, null);
+        return new OfferAction(TYPE_CREATE_PROPOSAL, label, periodStartDate, periodEndDate, null, null, List.of());
     }
 
     public static OfferAction createPeriodPlan(String label, PeriodPlanRequest plan) {
         return new OfferAction(TYPE_CREATE_PERIOD_PLAN, label, plan.getPeriodStartDate(), plan.getPeriodEndDate(),
-                plan.getIntensity(), plan.getCourseIds() != null ? plan.getCourseIds() : List.of());
+                plan.getIntensity(), plan.getCourseIds() != null ? plan.getCourseIds() : List.of(), List.of());
     }
 
     public boolean isPeriodPlan() {

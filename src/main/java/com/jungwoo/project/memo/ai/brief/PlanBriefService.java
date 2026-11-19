@@ -14,12 +14,15 @@ import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -59,6 +62,28 @@ public class PlanBriefService {
     @Value("${ai.context.default-time-zone:Asia/Seoul}")
     private String defaultTimeZoneId = "Asia/Seoul";
 
+    /**
+     * 합의가 묶인 초안 흐름의 계획 기간을 읽는다(2026-11-19). 없으면(단위 테스트) 흐름 id가 같은 합의만 적용하는 예전 규칙으로
+     * 돈다. 생성자 주입이 아닌 이유: 합의 서비스를 mapper와 시계만으로 만드는 기존 테스트·호출부를 그대로 두기 위해서다.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.jungwoo.project.memo.ai.AiProposalMapper proposalMapper;
+
+    /**
+     * 합의한 계획의 "하루"가 끝나는 새벽 시각. 자정을 넘겨 다시 요청해도 이 시각 전이면 전날 계획의 합의가 이어진다.
+     * 그 계획에서 말한 공부 시간이 자정을 넘으면 그 끝이 더 늦을 때 그쪽을 쓴다.
+     */
+    @Value("${plan.brief.day-cutoff:04:00}")
+    private String dayCutoff = "04:00";
+
+    /** 아직 어떤 초안에도 묶이지 않은 "이번 초안" 합의를 적용하는 최대 일수. 넘으면 오래된 미결 합의로 보고 싣지 않는다. */
+    @Value("${plan.brief.unbound-max-age-days:7}")
+    private int unboundMaxAgeDays = 7;
+
+    void setProposalMapper(com.jungwoo.project.memo.ai.AiProposalMapper proposalMapper) {
+        this.proposalMapper = proposalMapper;
+    }
+
     /** 이번 턴이 함께 알고 있는 기간(기간 계획 OFFER의 날짜). PERIOD 합의가 날짜를 말하지 않았을 때의 근거다. */
     public record TurnPeriod(LocalDate offerStart, LocalDate offerEnd) {
         public boolean known() {
@@ -67,11 +92,37 @@ public class PlanBriefService {
     }
 
     /** 이번 요청에 적용되는 합의 하나. note는 "원래 9/14~9/20에 적용"처럼 범위가 일부만 겹칠 때의 설명(없으면 null). */
-    public record Applicable(PlanBriefItem item, String note) {
+    /**
+     * @param implicit 말로 받아들인 합의가 아니라 계획 만들기 버튼으로 이 계획 기간에만 승인된 AI 정리다(2026-11-19)
+     */
+    public record Applicable(PlanBriefItem item, String note, boolean implicit) {
+        public Applicable(PlanBriefItem item, String note) {
+            this(item, note, false);
+        }
     }
 
-    /** 읽기 전용 뷰. 항목은 이미 파싱돼 있다. */
-    public record View(Long briefId, Long conversationId, int version, List<PlanBriefItem> items, Long lastProposalId) {
+    /**
+     * 읽기 전용 뷰. 항목은 이미 파싱돼 있다.
+     *
+     * @param flowPeriods        합의가 묶인 초안 흐름 id → 그 흐름의 계획 기간(같은 대화의 초안만). 저장하지 않고 읽을 때 채운다
+     * @param now                이 뷰를 읽은 시각(사용자 시간대). 모르면 null — 시각이 필요한 판정을 하지 않는다
+     * @param dayCutoff          합의한 계획의 하루가 끝나는 새벽 시각
+     * @param unboundMaxAgeDays  묶이지 않은 "이번 초안" 합의를 적용하는 최대 일수
+     */
+    public record View(Long briefId, Long conversationId, int version, List<PlanBriefItem> items, Long lastProposalId,
+                       Map<Long, BriefApplicability.Period> flowPeriods, LocalDateTime now, LocalTime dayCutoff,
+                       int unboundMaxAgeDays) {
+
+        public View {
+            flowPeriods = flowPeriods == null ? Map.of() : Map.copyOf(flowPeriods);
+            dayCutoff = dayCutoff == null ? LocalTime.of(4, 0) : dayCutoff;
+        }
+
+        /** 흐름의 기간과 지금 시각을 모르는 뷰(테스트·옛 호출부). 흐름 id가 같은 합의와 묶이지 않은 합의만 적용된다. */
+        public View(Long briefId, Long conversationId, int version, List<PlanBriefItem> items, Long lastProposalId) {
+            this(briefId, conversationId, version, items, lastProposalId, Map.of(), null, LocalTime.of(4, 0), 7);
+        }
+
         public static View empty(Long conversationId) {
             return new View(null, conversationId, 0, List.of(), null);
         }
@@ -101,18 +152,166 @@ public class PlanBriefService {
          */
         public List<Applicable> effectiveFor(LocalDate from, LocalDate to, Long flowRoot) {
             List<Applicable> out = new ArrayList<>();
-            for (PlanBriefItem item : effective()) {
-                if (item.isPeriod()) {
-                    if (!item.overlaps(from, to)) {
-                        continue;
+            for (PlanBriefItem item : items) {
+                if (item.effective()) {
+                    BriefApplicability.Decision decision = decide(item, from, to, flowRoot);
+                    if (decision.applies()) {
+                        out.add(new Applicable(item, decision.note()));
                     }
-                    out.add(new Applicable(item, item.covers(from, to) ? null
-                            : "원래 " + range(item.periodStart(), item.periodEnd()) + "에 적용"));
-                } else {
-                    if (item.flowProposalId() != null && !Objects.equals(item.flowProposalId(), flowRoot)) {
-                        continue;
+                    continue;
+                }
+                // 말로 받아들이지는 않았지만, 이 기간의 계획 카드에서 버튼으로 승인된 AI 정리.
+                BriefApplicability.Decision implicit = implicitDecision(item, from, to);
+                if (implicit != null && implicit.applies()) {
+                    out.add(new Applicable(item, implicit.note(), true));
+                }
+            }
+            return out;
+        }
+
+        /**
+         * 버튼으로 생긴 약한 승인이 이 기간의 초안에 해당하는가. 승인이 없거나 항목이 더는 답을 기다리는 "이번 초안" 제안이
+         * 아니면(거절·삭제·수정·기간 합의) null. 승인은 카드마다 따로 남는다 — 요청 기간과 정확히 같은 기간의 승인이 하나라도
+         * 있으면 적용한다.
+         */
+        BriefApplicability.Decision implicitDecision(PlanBriefItem item, LocalDate from, LocalDate to) {
+            if (item.implicitApprovals().isEmpty() || !item.pendingProposal()
+                    || !PlanBriefItem.SCOPE_THIS_DRAFT.equals(item.scope())) {
+                return null;
+            }
+            for (PlanBriefItem.ImplicitApproval approval : item.implicitApprovals()) {
+                BriefApplicability.Decision decision = BriefApplicability.implicit(
+                        new BriefApplicability.Period(approval.start(), approval.end()), from, to);
+                if (decision.applies()) {
+                    return decision;
+                }
+            }
+            return BriefApplicability.Decision.skip(BriefApplicability.SKIP_OTHER_PERIOD);
+        }
+
+        /**
+         * 이 항목이 [from, to] 기간의 초안에 해당하는가(유효성은 보지 않는다 — 대기 중인 제안에도 같은 기준을 쓴다).
+         *
+         * <p>(2026-11-19) THIS_DRAFT는 흐름 id가 달라도 같은 대화에서 같은 기간을 대상으로 한 초안이면 해당한다
+         * ({@link BriefApplicability}). PERIOD는 예전 그대로 날짜가 겹칠 때만.
+         */
+        public BriefApplicability.Decision decide(PlanBriefItem item, LocalDate from, LocalDate to, Long flowRoot) {
+            if (item.isPeriod()) {
+                if (!item.overlaps(from, to)) {
+                    return BriefApplicability.Decision.skip(BriefApplicability.SKIP_OTHER_PERIOD);
+                }
+                return item.covers(from, to) ? BriefApplicability.Decision.APPLY
+                        : BriefApplicability.Decision.note("원래 " + range(item.periodStart(), item.periodEnd()) + "에 적용");
+            }
+            BriefApplicability.Period bound = planPeriodOf(item);
+            return BriefApplicability.thisDraft(item, flowRoot, bound, from, to, now, cutoffOf(item, bound),
+                    unboundMaxAgeDays);
+        }
+
+        /** 이 "이번 초안" 합의가 묶인 초안 흐름의 계획 기간. 묶이지 않았거나 그 흐름의 기간을 모르면 null. */
+        BriefApplicability.Period planPeriodOf(PlanBriefItem item) {
+            return item.flowProposalId() == null ? null : flowPeriods.get(item.flowProposalId());
+        }
+
+        /**
+         * 합의한 계획의 "하루"가 끝나는 시각. 기본은 계획 마지막 날 다음 날의 새벽 시각(dayCutoff)이다. 그 계획에서 말한 공부
+         * 시간이 자정을 넘으면("9시부터 새벽 2시까지") 시간 합의 자신은 그 끝까지, 다른 합의는 그 끝과 새벽 시각 중 늦은 쪽까지다 —
+         * 공부 시간은 끝났어도 "무엇부터 볼지"는 그날 밤 동안 유효하다.
+         */
+        LocalDateTime cutoffOf(PlanBriefItem item, BriefApplicability.Period bound) {
+            if (bound == null || !bound.known()) {
+                return null;
+            }
+            LocalDateTime base = bound.end().plusDays(1).atTime(dayCutoff);
+            LocalDateTime own = crossingEnd(item, bound.end());
+            if ("TIME_BUDGET".equals(item.kind()) && own != null) {
+                return own;
+            }
+            LocalDateTime latest = base;
+            for (PlanBriefItem other : effective()) {
+                // 같은 계획의 시간 합의인가: 같은 흐름이거나, 다른 흐름이어도 같은 날에 끝나는 계획에 묶였거나(대화에서 다시 만든
+                // 초안은 흐름이 다르다), 아직 묶이지 않았거나. 흐름 id만 보면 다시 만든 초안에 묶인 시간 합의를 놓친다.
+                if (!"TIME_BUDGET".equals(other.kind()) || !samePlanDay(other, item, bound)) {
+                    continue;
+                }
+                LocalDateTime end = crossingEnd(other, bound.end());
+                if (end != null && end.isAfter(latest)) {
+                    latest = end;
+                }
+            }
+            return latest;
+        }
+
+        private boolean samePlanDay(PlanBriefItem other, PlanBriefItem item, BriefApplicability.Period bound) {
+            if (other.isPeriod()) {
+                // 기간 합의는 그 날짜가 이 계획의 마지막 날에 걸칠 때만 이 계획의 시간이다.
+                return other.overlaps(bound.end(), bound.end());
+            }
+            if (other.flowProposalId() == null) {
+                // 아직 묶이지 않은 합의는 적용 판정과 같은 기준으로 — 오래된 미결 합의가 경계를 늘리지 않게.
+                return BriefApplicability.thisDraft(other, null, null, bound.end(), bound.end(), now, null,
+                        unboundMaxAgeDays).applies();
+            }
+            if (Objects.equals(other.flowProposalId(), item.flowProposalId())) {
+                return true;
+            }
+            BriefApplicability.Period otherPeriod = planPeriodOf(other);
+            // 그 흐름의 계획이 이 계획의 마지막 날을 포함하면 그날 밤의 시간 합의다(끝나는 날이 같을 필요는 없다).
+            return otherPeriod != null && otherPeriod.known()
+                    && !otherPeriod.start().isAfter(bound.end()) && !otherPeriod.end().isBefore(bound.end());
+        }
+
+        /** 이 시간 합의가 lastDay에 시작해 다음 날로 넘어가는 구간을 가지면 그 끝. 없으면 null. */
+        private static LocalDateTime crossingEnd(PlanBriefItem item, LocalDate lastDay) {
+            if (item.timeCondition() == null || item.timeCondition().windows() == null) {
+                return null;
+            }
+            LocalDateTime latest = null;
+            for (StudyTimeCondition.Range range : item.timeCondition().windows()) {
+                if (!range.endsNextDay() || range.end() == null || (range.date() != null && !range.date().equals(lastDay))) {
+                    continue;
+                }
+                LocalDateTime end = lastDay.plusDays(1).atTime(range.end());
+                if (latest == null || end.isAfter(latest)) {
+                    latest = end;
+                }
+            }
+            return latest;
+        }
+
+        /**
+         * 이 초안에 해당하는데 아직 사용자가 답하지 않은 범위(SCOPE) 제안. 계획 생성기에는 넘기지 않는 것들이라, 범위 추출이
+         * 아무것도 읽지 못했을 때 "의도를 놓쳤을 수 있다"는 경고의 근거가 된다.
+         */
+        public List<PlanBriefItem> pendingScopesFor(LocalDate from, LocalDate to, Long flowRoot) {
+            return items.stream()
+                    .filter(i -> "SCOPE".equals(i.kind()) && i.pendingProposal())
+                    .filter(i -> decide(i, from, to, flowRoot).applies())
+                    // 버튼으로 이 계획에 승인된 것은 생성기에 넘어갔다 — 놓친 범위가 아니다.
+                    .filter(i -> {
+                        BriefApplicability.Decision implicit = implicitDecision(i, from, to);
+                        return implicit == null || !implicit.applies();
+                    })
+                    .toList();
+        }
+
+        /** 이 초안에 싣지 않은 합의의 사유별 개수(로그 요약용). 문장은 담지 않는다. */
+        public Map<String, Integer> skippedFor(LocalDate from, LocalDate to, Long flowRoot) {
+            Map<String, Integer> out = new LinkedHashMap<>();
+            for (PlanBriefItem item : items) {
+                if (item.removed() || item.rejected()) {
+                    continue;
+                }
+                if (!item.effective()) {
+                    BriefApplicability.Decision implicit = implicitDecision(item, from, to);
+                    if (implicit == null || !implicit.applies()) {
+                        out.merge("NOT_ACCEPTED", 1, Integer::sum);
                     }
-                    out.add(new Applicable(item, null));
+                    continue;
+                }
+                BriefApplicability.Decision decision = decide(item, from, to, flowRoot);
+                if (!decision.applies()) {
+                    out.merge(decision.reason(), 1, Integer::sum);
                 }
             }
             return out;
@@ -286,6 +485,130 @@ public class PlanBriefService {
             }
         }
         return load(userId, conversationId);
+    }
+
+    /**
+     * 기간 계획 제안(OFFER)이 전제로 삼은 항목에 그 제안 메시지를 표시한다(2026-11-19). 표시된 항목만 그 제안 카드의 버튼으로
+     * 승인될 수 있다.
+     *
+     * <p>모델이 낸 번호를 그대로 믿지 않는다. 이 대화의 합의에 있고, 아직 답을 기다리는 "이번 초안" AI 제안이며, <b>이 턴 전에
+     * 이미 있던</b> 항목만 받는다 — 같은 응답에서 방금 만든 항목은 사용자가 본 적 없는 후보라 전제가 될 수 없다(같은 이유로 같은
+     * 응답의 ADD를 곧바로 수락하지 않는다). 기간 합의는 버튼으로 승인하지 않으므로 표시하지도 않는다.
+     *
+     * <p>트랜잭션을 걸지 않는다 — 저장은 판(version) 비교 한 문장으로 원자적이고, 부딪쳤을 때의 재시도가 <b>새로 읽어야</b>
+     * 뜻이 있다(REPEATABLE READ의 한 트랜잭션 안에서는 다시 읽어도 처음 본 값이 나온다).
+     *
+     * @param offerMessageId 제안을 담은 ASSISTANT 메시지
+     * @return 표시된 항목(제안 카드에 전제로 보일 것). 없으면 빈 목록
+     */
+    public List<PlanBriefItem> markOffered(Long userId, Long conversationId, Long offerMessageId,
+                                           java.util.Collection<Integer> premiseIds, LocalDate planStart, LocalDate planEnd) {
+        if (conversationId == null || offerMessageId == null || premiseIds == null || premiseIds.isEmpty()
+                || planStart == null || planEnd == null) {
+            return List.of();
+        }
+        Set<Integer> wanted = new java.util.LinkedHashSet<>(premiseIds);
+        wanted.remove(null);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            PlanBrief brief = mapper.findByConversationIdAndUserId(conversationId, userId);
+            if (brief == null) {
+                return List.of();
+            }
+            List<PlanBriefItem> items = new ArrayList<>(parse(brief.getItems()));
+            List<PlanBriefItem> offered = new ArrayList<>();
+            boolean changed = false;
+            for (int i = 0; i < items.size(); i++) {
+                PlanBriefItem item = items.get(i);
+                if (!wanted.contains(item.id()) || !item.pendingProposal()
+                        || !PlanBriefItem.SCOPE_THIS_DRAFT.equals(item.scope())
+                        || Objects.equals(item.sourceMessageId(), offerMessageId)) {
+                    continue;
+                }
+                PlanBriefItem next = item.offeredBy(offerMessageId, planStart, planEnd);
+                if (next.offerMark(offerMessageId) == null) {
+                    continue;
+                }
+                offered.add(next);
+                if (next != item) {
+                    items.set(i, next);
+                    changed = true;
+                }
+            }
+            if (!changed) {
+                return offered;
+            }
+            if (mapper.updateItems(brief.getBriefId(), userId, brief.getVersion(), serialize(items), brief.getStatus()) == 1) {
+                log.info("계획 합의 전제 표시: briefId={}, offerMessageId={}, 항목={}개", brief.getBriefId(), offerMessageId,
+                        offered.size());
+                return offered;
+            }
+        }
+        log.warn("계획 합의 전제 표시 실패(동시 수정): conversationId={}", conversationId);
+        return List.of();
+    }
+
+    /**
+     * 제안 카드의 버튼을 눌렀다 — 그 제안이 전제로 보여 준 항목에, 그 카드의 계획 기간에 대한 약한 승인을 남긴다(2026-11-19).
+     *
+     * <p>승인하는 것은 그 제안 메시지가 표시한 항목 중 지금도 답을 기다리는 "이번 초안" 제안뿐이다. 그 사이 사용자가 거절·삭제했거나
+     * 문장이 고쳐진 항목(표시가 지워진다)은 건너뛴다. 승인은 항목을 "수락됨"으로 바꾸지 않고 <b>그 카드의 계획 기간에만</b> 유효하다
+     * ({@link BriefApplicability#implicit}) — 다른 기간의 카드를 누르면 그 기간의 승인이 따로 하나 더 남는다.
+     *
+     * <p>기간은 요청이 아니라 <b>제안을 낼 때 서버가 저장한 그 카드의 기간</b>을 쓴다. 요청이 실어 온 기간이 그것과 다르면(같은
+     * 대화의 제안 id에 다른 기간을 조합한 요청) 아무것도 승인하지 않는다. 같은 카드를 다시 눌러도 승인이 늘지 않는다.
+     *
+     * <p>트랜잭션을 걸지 않는다 — 저장은 판(version) 비교 한 문장으로 원자적이고, 부딪쳤을 때의 재시도가 <b>새로 읽어야</b> 뜻이
+     * 있다(REPEATABLE READ의 한 트랜잭션 안에서는 다시 읽어도 처음 본 값이 나온다). 호출부에도 바깥 트랜잭션이 없다.
+     *
+     * @param buttonMessageId 버튼을 누른 요청 메시지(승인의 출처로 남는다)
+     * @param requestStart    요청이 실어 온 계획 첫날(카드의 기간과 대조한다)
+     * @param requestEnd      요청이 실어 온 계획 마지막 날
+     * @return 이번에 승인이 새로 남은 항목 수
+     */
+    public int acceptOffered(Long userId, Long conversationId, Long offerMessageId, Long buttonMessageId,
+                             LocalDate requestStart, LocalDate requestEnd) {
+        if (conversationId == null || offerMessageId == null) {
+            return 0;
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            PlanBrief brief = mapper.findByConversationIdAndUserId(conversationId, userId);
+            if (brief == null) {
+                return 0;
+            }
+            List<PlanBriefItem> items = new ArrayList<>(parse(brief.getItems()));
+            int accepted = 0;
+            int mismatched = 0;
+            for (int i = 0; i < items.size(); i++) {
+                PlanBriefItem item = items.get(i);
+                PlanBriefItem.OfferMark mark = item.offerMark(offerMessageId);
+                if (mark == null || !item.pendingProposal() || !PlanBriefItem.SCOPE_THIS_DRAFT.equals(item.scope())) {
+                    continue;
+                }
+                if (!Objects.equals(mark.start(), requestStart) || !Objects.equals(mark.end(), requestEnd)) {
+                    mismatched++;
+                    continue;
+                }
+                PlanBriefItem next = item.withImplicitApproval(mark, buttonMessageId);
+                if (next != item) {
+                    items.set(i, next);
+                    accepted++;
+                }
+            }
+            if (mismatched > 0) {
+                log.warn("버튼 승인 건너뜀: 요청 기간이 그 제안 카드의 기간과 다르다. conversationId={}, offerMessageId={}, 항목={}개",
+                        conversationId, offerMessageId, mismatched);
+            }
+            if (accepted == 0) {
+                return 0;
+            }
+            if (mapper.updateItems(brief.getBriefId(), userId, brief.getVersion(), serialize(items), brief.getStatus()) == 1) {
+                log.info("계획 합의 버튼 승인: briefId={}, offerMessageId={}, 승인={}개", brief.getBriefId(), offerMessageId,
+                        accepted);
+                return accepted;
+            }
+        }
+        log.warn("계획 합의 버튼 승인 실패(동시 수정): conversationId={}", conversationId);
+        return 0;
     }
 
     /** 이 합의로 초안을 만들었다(흐름·기간을 모르는 옛 호출부). 새 초안 자체를 흐름의 시작으로 본다. */
@@ -608,9 +931,11 @@ public class PlanBriefService {
     private static int sameItem(List<PlanBriefItem> items, String text, String scope, LocalDate[] period, Long courseId) {
         for (int i = 0; i < items.size(); i++) {
             PlanBriefItem it = items.get(i);
+            // "이번 초안" 합의에 적힌 날짜는 버튼 승인 때 묶인 계획 기간이지 항목을 가르는 값이 아니다 — 기간 합의만 날짜로 가른다.
+            boolean samePeriod = !it.isPeriod()
+                    || (Objects.equals(it.periodStart(), period[0]) && Objects.equals(it.periodEnd(), period[1]));
             if (!it.removed() && it.text().equals(text) && it.scope().equals(scope)
-                    && Objects.equals(it.courseId(), courseId)
-                    && Objects.equals(it.periodStart(), period[0]) && Objects.equals(it.periodEnd(), period[1])) {
+                    && Objects.equals(it.courseId(), courseId) && samePeriod) {
                 return i;
             }
         }
@@ -966,7 +1291,11 @@ public class PlanBriefService {
         if (item.accepted()) {
             return "[AI 제안 · 사용자 수락]";
         }
-        return item.grounded() ? "[사용자 요청 · AI가 정리]" : "[AI 제안 · 아직 답 없음]";
+        if (item.grounded()) {
+            return "[사용자 요청 · AI가 정리]";
+        }
+        // 버튼으로 어느 계획에 승인된 적이 있어도 말로 받아들인 것은 아니다 — 다른 계획에서는 여전히 답을 기다리는 제안이다.
+        return item.hasImplicitApproval() ? "[AI 제안 · 계획 만들기 버튼으로 그 계획에만 승인됨]" : "[AI 제안 · 아직 답 없음]";
     }
 
     /**
@@ -987,14 +1316,23 @@ public class PlanBriefService {
     public static List<String> agreedLines(List<Applicable> applicable) {
         List<String> out = new ArrayList<>();
         for (Applicable a : applicable == null ? List.<Applicable>of() : applicable) {
-            out.add(agreedLine(a.item(), a.note()));
+            out.add(agreedLine(a.item(), a.note(), a.implicit()));
         }
         return out;
     }
 
     public static String agreedLine(PlanBriefItem item, String note) {
+        return agreedLine(item, note, false);
+    }
+
+    /**
+     * @param implicit 계획 만들기 버튼으로 이 계획에만 승인된 AI 정리다. 말로 수락한 것과 구분해 적는다 — 사용자가 그 문장을 읽고
+     *                 답한 것이 아니다
+     */
+    public static String agreedLine(PlanBriefItem item, String note, boolean implicit) {
         StringBuilder sb = new StringBuilder(kindLabel(item.kind())).append(": ").append(item.text());
-        sb.append(PlanBriefItem.SPEAKER_USER.equals(item.speaker()) ? " (사용자가 말함"
+        sb.append(implicit ? " (AI 정리 — 사용자가 계획 만들기 버튼으로 이 계획에 승인함"
+                : PlanBriefItem.SPEAKER_USER.equals(item.speaker()) ? " (사용자가 말함"
                 : item.accepted() ? " (AI 제안을 사용자가 수락함" : " (사용자 요청을 AI가 정리함");
         if (item.basisSentence() != null) {
             // 정리 문장이 원문의 "…까지"·"…빼지 마" 같은 경계를 잃을 수 있다 — 원문을 함께 싣고 원문이 기준이라고 둔다.
@@ -1013,7 +1351,12 @@ public class PlanBriefService {
             }
             sb.append(')');
         } else {
-            sb.append(", 이번 초안)");
+            sb.append(", 이번 초안");
+            // (2026-11-19) 이번 초안 합의도 계획 기간의 일부에만 해당할 수 있다(기간을 바꿔 다시 요청, 자정을 넘겨 이어서 하는 계획).
+            if (note != null) {
+                sb.append(" — ").append(note);
+            }
+            sb.append(')');
         }
         return sb.toString();
     }
@@ -1032,8 +1375,57 @@ public class PlanBriefService {
     // ===== JSON =====
 
     private View toView(PlanBrief brief) {
-        return new View(brief.getBriefId(), brief.getConversationId(), brief.getVersion(), parse(brief.getItems()),
-                brief.getLastProposalId());
+        List<PlanBriefItem> items = parse(brief.getItems());
+        return new View(brief.getBriefId(), brief.getConversationId(), brief.getVersion(), items,
+                brief.getLastProposalId(), flowPeriods(brief, items),
+                LocalDateTime.now(clock.withZone(ZoneId.of(defaultTimeZoneId))), parseCutoff(dayCutoff), unboundMaxAgeDays);
+    }
+
+    /**
+     * 합의가 묶인 초안 흐름들의 계획 기간. 저장하지 않고 읽을 때마다 한 번의 조회로 채운다 — 합의 JSON을 고쳐 쓰지 않으므로
+     * 읽기가 판(version)을 올리거나 다른 요청의 저장과 부딪치지 않는다. 같은 사용자·같은 대화의 초안만 받는다. 초안이 없거나
+     * 기간이 없으면 그 흐름은 모르는 것으로 남고, 그 합의는 예전 규칙(같은 흐름에만 적용)으로 판정된다.
+     */
+    private Map<Long, BriefApplicability.Period> flowPeriods(PlanBrief brief, List<PlanBriefItem> items) {
+        if (proposalMapper == null) {
+            return Map.of();
+        }
+        Set<Long> flows = new java.util.LinkedHashSet<>();
+        for (PlanBriefItem item : items) {
+            if (!item.isPeriod() && item.flowProposalId() != null && !item.removed() && !item.rejected()) {
+                flows.add(item.flowProposalId());
+            }
+        }
+        if (flows.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, BriefApplicability.Period> out = new LinkedHashMap<>();
+        try {
+            for (com.jungwoo.project.memo.ai.domain.AiProposal proposal
+                    : proposalMapper.findPlanPeriodsByIds(brief.getUserId(), flows)) {
+                if (proposal == null || !Objects.equals(proposal.getConversationId(), brief.getConversationId())) {
+                    continue; // 다른 대화의 초안은 이 합의의 계획이 아니다
+                }
+                BriefApplicability.Period period = new BriefApplicability.Period(proposal.getPlanStartDate(),
+                        proposal.getPlanEndDate());
+                if (period.known()) {
+                    out.put(proposal.getProposalId(), period);
+                }
+            }
+        } catch (RuntimeException e) {
+            // 기간을 못 읽으면 예전 규칙으로 돈다 — 합의를 더 넓게 적용하는 쪽으로 틀리지 않는다.
+            log.warn("합의가 묶인 초안의 기간을 읽지 못했다: briefId={}, {}", brief.getBriefId(), e.getClass().getSimpleName());
+            return Map.of();
+        }
+        return out;
+    }
+
+    static LocalTime parseCutoff(String raw) {
+        try {
+            return LocalTime.parse(raw == null ? "04:00" : raw.trim());
+        } catch (Exception e) {
+            return LocalTime.of(4, 0);
+        }
     }
 
     List<PlanBriefItem> parse(String raw) {

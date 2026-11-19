@@ -111,6 +111,18 @@
         LIMIT 1
     </select>
 
+    <select id="findPlanPeriodsByIds" resultMap="aiProposalResultMap">
+        SELECT proposal_id, user_id, conversation_id, plan_start_date, plan_end_date
+        FROM ai_proposals
+        WHERE user_id = #{userId}
+          AND plan_start_date IS NOT NULL
+          AND plan_end_date   IS NOT NULL
+          AND proposal_id IN
+          <foreach collection="proposalIds" item="proposalId" open="(" separator="," close=")">
+              #{proposalId}
+          </foreach>
+    </select>
+
     <select id="findOpenPlanDraftsByUserId" resultMap="aiProposalResultMap">
         SELECT *
         FROM ai_proposals

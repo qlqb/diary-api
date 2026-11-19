@@ -112,6 +112,7 @@ public class LearningConversationService {
                 .conversationId(conversationId).userId(userId)
                 .role(MessageRole.USER).content(messageText)
                 .status(MessageStatus.COMPLETED)
+                .messageKind(com.jungwoo.project.memo.ai.domain.MessageKind.USER_TEXT)
                 .build();
         aiMessageMapper.insert(userMessage);
 

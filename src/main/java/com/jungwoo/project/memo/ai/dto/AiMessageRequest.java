@@ -48,6 +48,13 @@ public class AiMessageRequest {
     private PeriodPlanRequest periodPlan;
 
     /**
+     * (2026-11-19) requestedAction=CREATE_PERIOD_PLAN에서, 사용자가 누른 제안 카드의 ASSISTANT 메시지 id. 그 카드가 전제로 보여
+     * 준 합의 항목만 이번 계획에 한해 승인된다. 없으면(예전 화면·새로고침 뒤 복원된 카드) 아무것도 승인하지 않는다 — 서버가
+     * "가장 최근 제안"으로 짐작하지 않는다.
+     */
+    private Long offerMessageId;
+
+    /**
      * 질문 카드의 빠른 답. message가 비어 있으면 서버가 저장된 질문의 선택지 라벨로 사용자 발화를 만든다 —
      * 선택 답과 자유 답은 같은 경로이고 둘 다 대화 기록에 남는다.
      */

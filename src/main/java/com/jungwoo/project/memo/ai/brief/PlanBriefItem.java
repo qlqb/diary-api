@@ -72,8 +72,109 @@ public record PlanBriefItem(
          * (2026-10-25) TIME_BUDGET의 해석된 시간 조건. 사용자 원문 근거(quote·basisSentence)와 문장(text)과 따로 둔다 — 화면 문구를
          * 문장에 꼬리표로 붙여 다시 읽던 방식은 꼬리표가 원문 대조를 망가뜨렸다. 옛 저장본은 null(꼬리표를 읽는다).
          */
-        StudyTimeCondition timeCondition
+        StudyTimeCondition timeCondition,
+        /**
+         * (2026-11-19) 이 항목을 전제로 보여 준 기간 계획 제안(OFFER)들과 그 제안의 계획 기간. 사용자가 그 가운데 한 제안 카드의
+         * 버튼을 눌렀을 때만 그 카드에 대한 승인이 생긴다. 여러 제안이 같은 항목을 보여 줄 수 있어(다른 탭, 이어진 제안) 목록이다.
+         * 문장을 고치면 비워진다 — 사용자가 본 것은 고치기 전 문장이다.
+         */
+        List<OfferMark> offers,
+        /**
+         * (2026-11-19) 계획 만들기 버튼으로 딸려 온 약한 승인들. 항목을 "수락됨"으로 바꾸지 않는다 — 사용자가 그 문장을 읽고 답한
+         * 것이 아니라, 제안 카드에 전제로 보인 채 생성을 누른 것이기 때문이다. 그래서 <b>누른 카드의 계획 기간과 정확히 같은
+         * 기간의 초안에만</b> 유효하고, 다른 곳에서는 여전히 답을 기다리는 AI 제안이다. 자정을 넘겨 다음 날 계획을 만들 때도
+         * 넘어가지 않는다 — 그날의 제안 카드가 전제를 다시 보여 주면 그때 다시 승인된다.
+         * 카드마다 따로 남는다 — 다른 기간의 카드를 또 누르면 그 기간의 승인이 하나 더 생긴다.
+         */
+        List<ImplicitApproval> implicitApprovals
 ) {
+    /** 한 항목이 기억하는 제안 수의 상한(최근 것부터). 넘겨서 밀려난 제안의 카드는 눌러도 아무것도 승인하지 않는다. */
+    static final int MAX_OFFERS_REMEMBERED = 30;
+
+    /** 이 항목을 전제로 보여 준 제안 하나. start~end는 그 제안 카드의 계획 기간이다. */
+    public record OfferMark(Long messageId, LocalDate start, LocalDate end) {
+    }
+
+    /** 버튼으로 생긴 약한 승인 하나. start~end는 누른 카드의 계획 기간, buttonMessageId는 누른 요청 메시지다. */
+    public record ImplicitApproval(Long offerMessageId, Long buttonMessageId, LocalDate start, LocalDate end) {
+    }
+
+    public PlanBriefItem {
+        offers = offers == null ? List.of() : List.copyOf(offers);
+        implicitApprovals = implicitApprovals == null ? List.of() : List.copyOf(implicitApprovals);
+    }
+
+    /** 제안 표시·버튼 승인이 생기기 전 모양. */
+    public PlanBriefItem(int id, String kind, String text, String speaker, boolean accepted, boolean rejected,
+                         boolean removed, String scope, Long sourceMessageId, Long acceptedByMessageId, Integer supersedes,
+                         Long topicId, Long courseId, Long executionItemId, int revision, List<String> history,
+                         LocalDateTime updatedAt, LocalDate periodStart, LocalDate periodEnd, LocalDate saidOn,
+                         Long flowProposalId, String quote, Long basisMessageId, String basisSentence,
+                         StudyTimeCondition timeCondition) {
+        this(id, kind, text, speaker, accepted, rejected, removed, scope, sourceMessageId, acceptedByMessageId, supersedes,
+                topicId, courseId, executionItemId, revision, history, updatedAt, periodStart, periodEnd, saidOn,
+                flowProposalId, quote, basisMessageId, basisSentence, timeCondition, null, null);
+    }
+
+    /** 제안 표시와 버튼 승인만 바꾼 사본. 수정 시각은 그대로다 — 표시를 붙이는 것은 합의를 고친 것이 아니다. */
+    PlanBriefItem withMarks(List<OfferMark> newOffers, List<ImplicitApproval> newApprovals) {
+        List<OfferMark> nextOffers = newOffers == null ? List.of() : newOffers;
+        List<ImplicitApproval> nextApprovals = newApprovals == null ? List.of() : newApprovals;
+        if (offers.equals(nextOffers) && implicitApprovals.equals(nextApprovals)) {
+            return this;
+        }
+        return new PlanBriefItem(id, kind, text, speaker, accepted, rejected, removed, scope, sourceMessageId,
+                acceptedByMessageId, supersedes, topicId, courseId, executionItemId, revision, history, updatedAt,
+                periodStart, periodEnd, saidOn, flowProposalId, quote, basisMessageId, basisSentence, timeCondition,
+                nextOffers, nextApprovals);
+    }
+
+    /**
+     * 이 항목을 기간 계획 제안의 전제로 보여 줬다. 아직 답을 기다리는 "이번 초안" 제안에만 붙는다.
+     *
+     * @param planStart 그 제안 카드의 계획 첫날
+     * @param planEnd   그 제안 카드의 계획 마지막 날
+     */
+    public PlanBriefItem offeredBy(Long offerMessageId, LocalDate planStart, LocalDate planEnd) {
+        if (offerMessageId == null || planStart == null || planEnd == null || !pendingProposal()
+                || !SCOPE_THIS_DRAFT.equals(scope) || offerMark(offerMessageId) != null) {
+            return this;
+        }
+        List<OfferMark> next = new java.util.ArrayList<>(offers);
+        next.add(new OfferMark(offerMessageId, planStart, planEnd));
+        if (next.size() > MAX_OFFERS_REMEMBERED) {
+            next = next.subList(next.size() - MAX_OFFERS_REMEMBERED, next.size());
+        }
+        return withMarks(next, implicitApprovals);
+    }
+
+    /** 이 제안 메시지가 이 항목을 전제로 보여 줬을 때의 표시. 없으면 null. */
+    public OfferMark offerMark(Long offerMessageId) {
+        if (offerMessageId == null) {
+            return null;
+        }
+        return offers.stream().filter(o -> offerMessageId.equals(o.messageId())).findFirst().orElse(null);
+    }
+
+    /**
+     * 그 제안 카드의 버튼을 눌렀다 — 그 카드의 계획 기간에 대한 약한 승인을 남긴다. 작성자·수락 여부·근거는 바꾸지 않는다.
+     * 같은 카드를 다시 눌러도 승인이 늘지 않는다.
+     */
+    public PlanBriefItem withImplicitApproval(OfferMark mark, Long buttonMessageId) {
+        if (mark == null || implicitApprovals.stream().anyMatch(a -> mark.messageId().equals(a.offerMessageId()))) {
+            return this;
+        }
+        List<ImplicitApproval> next = new java.util.ArrayList<>(implicitApprovals);
+        // 승인 기록은 자르지 않는다 — 버튼을 누른 만큼만 생기고, 오래된 것을 지우면 그 기간의 계획을 다시 만들 때 승인이 사라진다.
+        next.add(new ImplicitApproval(mark.messageId(), buttonMessageId, mark.start(), mark.end()));
+        return withMarks(offers, next);
+    }
+
+    /** 버튼 승인이 하나라도 있는가(어느 기간인지는 따지지 않는다 — 표시용). */
+    public boolean hasImplicitApproval() {
+        return !implicitApprovals.isEmpty();
+    }
+
     /** 시간 조건 필드가 생기기 전 모양. */
     public PlanBriefItem(int id, String kind, String text, String speaker, boolean accepted, boolean rejected,
                          boolean removed, String scope, Long sourceMessageId, Long acceptedByMessageId, Integer supersedes,
@@ -88,7 +189,8 @@ public record PlanBriefItem(
     public PlanBriefItem withTimeCondition(StudyTimeCondition condition) {
         return new PlanBriefItem(id, kind, text, speaker, accepted, rejected, removed, scope, sourceMessageId,
                 acceptedByMessageId, supersedes, topicId, courseId, executionItemId, revision, history, updatedAt,
-                periodStart, periodEnd, saidOn, flowProposalId, quote, basisMessageId, basisSentence, condition);
+                periodStart, periodEnd, saidOn, flowProposalId, quote, basisMessageId, basisSentence, condition)
+                .withMarks(offers, implicitApprovals);
     }
 
     public static final String SPEAKER_USER = "USER";
@@ -138,7 +240,8 @@ public record PlanBriefItem(
     public PlanBriefItem withBasis(String newQuote, Long messageId, String sentence, LocalDateTime at) {
         return new PlanBriefItem(id, kind, text, speaker, accepted, rejected, removed, scope, sourceMessageId,
                 acceptedByMessageId, supersedes, topicId, courseId, executionItemId, revision, history, at, periodStart,
-                periodEnd, saidOn, flowProposalId, newQuote, messageId, sentence, timeCondition);
+                periodEnd, saidOn, flowProposalId, newQuote, messageId, sentence, timeCondition)
+                .withMarks(offers, implicitApprovals);
     }
 
     public boolean isPeriod() {
@@ -183,7 +286,8 @@ public record PlanBriefItem(
     public PlanBriefItem withRemoved(LocalDateTime at) {
         return new PlanBriefItem(id, kind, text, speaker, accepted, rejected, true, scope, sourceMessageId,
                 acceptedByMessageId, supersedes, topicId, courseId, executionItemId, revision, history, at, periodStart,
-                periodEnd, saidOn, flowProposalId, quote, basisMessageId, basisSentence, timeCondition);
+                periodEnd, saidOn, flowProposalId, quote, basisMessageId, basisSentence, timeCondition)
+                .withMarks(offers, implicitApprovals);
     }
 
     /**
@@ -202,7 +306,7 @@ public record PlanBriefItem(
         return new PlanBriefItem(id, kind, text, speaker, accepted, rejected, removed, scope, sourceMessageId,
                 acceptedByMessageId, supersedes, topicId, courseId, executionItemId, revision, history,
                 updatedAt != null ? updatedAt : at, nextStart, nextEnd, saidOn, nextFlow, quote, basisMessageId,
-                basisSentence, timeCondition);
+                basisSentence, timeCondition).withMarks(offers, implicitApprovals);
     }
 
     /**

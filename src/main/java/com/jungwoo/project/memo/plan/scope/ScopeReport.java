@@ -33,7 +33,43 @@ public record ScopeReport(String status, List<RequestScope> scopes, List<PartSta
                            */
                           com.jungwoo.project.memo.ai.brief.StudyTimeCondition timeCondition,
                           /** 시간 조건으로 정한 분량: 요청량·수용량·목표·휴식 여유·부족분·겹친 일정. 조건이 없으면 null */
-                          TimeBudget timeBudget) {
+                          TimeBudget timeBudget,
+                          /**
+                           * (2026-11-19) 사용자의 의도를 다 담지 못했을 수 있다는 서버의 경고. "의도가 보존됐다"는 보장이 아니라 초안을
+                           * 확인하라는 신호다 — 앞선 발언이 길이 때문에 빠졌거나 잘렸을 때, 합의에 범위가 있는데 범위 추출이 읽지 못했을 때,
+                           * 합의가 계획 기간의 일부에만 해당할 때. 예전 초안은 빈 목록
+                           */
+                          List<IntentWarning> intentWarnings) {
+
+    public ScopeReport {
+        intentWarnings = intentWarnings == null ? List.of() : List.copyOf(intentWarnings);
+    }
+
+    /**
+     * @param code    UTTERANCES_OMITTED / UTTERANCE_TRUNCATED / SCOPE_NOT_READ / PARTIAL_AGREEMENT
+     * @param message 화면에 그대로 보일 문장
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record IntentWarning(String code, String message) {
+        public static final String UTTERANCES_OMITTED = "UTTERANCES_OMITTED";
+        public static final String UTTERANCE_TRUNCATED = "UTTERANCE_TRUNCATED";
+        public static final String SCOPE_NOT_READ = "SCOPE_NOT_READ";
+        public static final String PARTIAL_AGREEMENT = "PARTIAL_AGREEMENT";
+    }
+
+    /** 의도 경고가 생기기 전 모양. */
+    public ScopeReport(String status, List<RequestScope> scopes, List<PartState> parts, boolean requiredUnmet,
+                       List<String> remaining, List<String> needsConfirm, String completion, boolean incomplete,
+                       List<String> issues, String notice, StudyTime studyTime,
+                       com.jungwoo.project.memo.ai.brief.StudyTimeCondition timeCondition, TimeBudget timeBudget) {
+        this(status, scopes, parts, requiredUnmet, remaining, needsConfirm, completion, incomplete, issues, notice, studyTime,
+                timeCondition, timeBudget, List.of());
+    }
+
+    public ScopeReport withIntentWarnings(List<IntentWarning> warnings) {
+        return new ScopeReport(status, scopes, parts, requiredUnmet, remaining, needsConfirm, completion, incomplete,
+                issues, notice, studyTime, timeCondition, timeBudget, warnings);
+    }
 
     /**
      * @param placedMinutes 배치가 실제로 넣은 분(배치 전이면 null)
@@ -52,7 +88,7 @@ public record ScopeReport(String status, List<RequestScope> scopes, List<PartSta
 
     public ScopeReport withTime(com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition, TimeBudget budget) {
         return new ScopeReport(status, scopes, parts, requiredUnmet, remaining, needsConfirm, completion, incomplete,
-                issues, notice, studyTime, condition, budget);
+                issues, notice, studyTime, condition, budget, intentWarnings);
     }
 
     public ScopeReport(String status, List<RequestScope> scopes, List<PartState> parts, boolean requiredUnmet,
@@ -68,12 +104,12 @@ public record ScopeReport(String status, List<RequestScope> scopes, List<PartSta
 
     public ScopeReport withChecks(List<String> newIssues, String newNotice) {
         return new ScopeReport(status, scopes, parts, requiredUnmet, remaining, needsConfirm, completion, incomplete,
-                List.copyOf(newIssues), newNotice, studyTime, timeCondition, timeBudget);
+                List.copyOf(newIssues), newNotice, studyTime, timeCondition, timeBudget, intentWarnings);
     }
 
     public ScopeReport withStudyTime(StudyTime newStudyTime) {
         return new ScopeReport(status, scopes, parts, requiredUnmet, remaining, needsConfirm, completion, incomplete,
-                issues, notice, newStudyTime, timeCondition, timeBudget);
+                issues, notice, newStudyTime, timeCondition, timeBudget, intentWarnings);
     }
 
     /**

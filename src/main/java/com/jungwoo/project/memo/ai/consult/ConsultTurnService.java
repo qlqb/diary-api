@@ -291,7 +291,8 @@ public class ConsultTurnService {
             if (!fromThisTurn && !acceptedThisTurn) {
                 continue;
             }
-            String scope = item.periodStart() != null && item.periodEnd() != null
+            // 기간 합의만 날짜로 적는다. "이번 초안" 합의에 적힌 날짜는 버튼 승인 때 묶인 계획 기간이라 화면에는 "이번 계획"이다.
+            String scope = item.isPeriod() && item.periodStart() != null && item.periodEnd() != null
                     ? period(item.periodStart(), item.periodEnd()) : "이번 계획";
             out.add(new ConsultView.Understanding(String.valueOf(item.id()), "BRIEF", item.text(),
                     ContextEvidenceType.STATED.name(), scope, true));

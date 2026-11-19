@@ -27,6 +27,17 @@ public interface AiMessageMapper {
                                                           @Param("limit") int limit,
                                                           @Param("excludeMessageId") Long excludeMessageId);
 
+    /**
+     * 이 메시지보다 앞선, 사용자가 직접 한 말의 수(전달된 USER 메시지 중 버튼 자리표시가 아닌 것). 계획 지시문을 만들 때 조회 상한
+     * 밖으로 밀린 발언이 있는지 알기 위해서다 — 있으면 "앞선 발언을 보지 못했다"고 알려야 한다.
+     *
+     * @param legacyPlaceholders 종류(message_kind)가 없는 옛 행을 버튼 메시지로 보는 자리표시 문구
+     */
+    int countSpokenUserMessagesBefore(@Param("conversationId") Long conversationId,
+                                      @Param("userId") Long userId,
+                                      @Param("beforeMessageId") Long beforeMessageId,
+                                      @Param("legacyPlaceholders") java.util.Collection<String> legacyPlaceholders);
+
     /** 동일 사용자의 동일 idempotencyKey 재전송 감지용. */
     AiMessage findByIdAndUserId(@Param("messageId") Long messageId, @Param("userId") Long userId);
 
