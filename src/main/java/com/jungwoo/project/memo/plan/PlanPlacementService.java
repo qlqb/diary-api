@@ -172,8 +172,9 @@ public class PlanPlacementService {
         }
 
         if (!tasks.isEmpty()) {
-            SchedulingContext context = new SchedulingContext(
-                    now, windowStart.atStartOfDay(), windowEnd.plusDays(1).atStartOfDay());
+            // 범위 끝은 후보를 만든 끝(placementEnd)과 같아야 한다 — 말한 범위가 자정을 넘으면("새벽 2시까지") 후보는 그 끝까지
+            // 있는데 범위가 자정에서 끊기면 하드 제약이 자정 뒤 후보를 전부 막는다.
+            SchedulingContext context = new SchedulingContext(now, windowStart.atStartOfDay(), placementEnd);
             SchedulingPlan solved = solverService.solve(
                     new SchedulingPlan(tasks, new ArrayList<>(availability.busyWindows()), context));
 

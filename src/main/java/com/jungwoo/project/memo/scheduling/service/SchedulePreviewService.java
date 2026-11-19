@@ -110,8 +110,9 @@ public class SchedulePreviewService {
         LocalDateTime now = ZonedDateTime.now(clock).withZoneSameInstant(zone).toLocalDateTime();
         LocalDate today = now.toLocalDate();
 
-        LocalDate horizonStart = request.getHorizonStart() != null && request.getHorizonStart().isAfter(today)
-                ? request.getHorizonStart() : today;
+        // 화면이 시작일을 주지 않으면 계획 초안의 시작일부터 본다 — 미래에 시작하는 계획이 오늘로 당겨 놓이지 않게.
+        LocalDate requestedStart = request.getHorizonStart() != null ? request.getHorizonStart() : proposal.getPlanStartDate();
+        LocalDate horizonStart = requestedStart != null && requestedStart.isAfter(today) ? requestedStart : today;
         LocalDate maxHorizonEnd = horizonStart.plusDays(maxHorizonDays - 1L);
         LocalDate horizonEnd = request.getHorizonEnd() != null && request.getHorizonEnd().isBefore(maxHorizonEnd)
                 ? request.getHorizonEnd() : maxHorizonEnd;
@@ -129,10 +130,10 @@ public class SchedulePreviewService {
          */
         com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition =
                 com.jungwoo.project.memo.plan.PlanStudyTimeResolver.conditionOf(proposal.getPlanRequestJson());
-        // 말한 시간 범위가 있는 계획은 계획 기간 밖으로 넘겨 놓지 않는다 — 범위가 차면 기본 시간대의 다음 날에 조용히 놓는 대신
-        // "못 넣은 항목"으로 남겨 사용자가 고르게 한다.
-        if (condition != null && !condition.windows().isEmpty() && proposal.getPlanEndDate() != null
-                && horizonEnd.isAfter(proposal.getPlanEndDate())) {
+        // 계획 초안은 계획 기간 밖으로 넘겨 놓지 않는다 — 기간 안이 차면 다음 날에 조용히 놓는 대신 "못 넣은 항목"으로 남겨
+        // 사용자가 고르게 한다. 말한 시간 범위가 없어도("하루 180분"처럼 분량만) 같다(2026-11-18: 오늘 하루 계획의 5개 중
+        // 2개가 7일 기본 범위 때문에 다음 날 15:00·16:00에 놓였다).
+        if (proposal.getPlanEndDate() != null && horizonEnd.isAfter(proposal.getPlanEndDate())) {
             horizonEnd = proposal.getPlanEndDate().isBefore(horizonStart) ? horizonStart : proposal.getPlanEndDate();
         }
         com.jungwoo.project.memo.scheduling.scenario.Scenario scenario = previewScenario(userId, proposal)
@@ -201,7 +202,8 @@ public class SchedulePreviewService {
                     availability.windows(), duration, effectiveEarliest, candidateEnd, effectiveDeadline);
 
             if (candidates.isEmpty()) {
-                unplaced.add(new UnplacedItemDto(item.getProposalItemId(), title, "배치 가능한 시간이 부족함"));
+                unplaced.add(UnplacedItemDto.builder().proposalItemId(item.getProposalItemId()).title(title)
+                        .reason("배치 가능한 시간이 부족함").expectedMinutes(duration).build());
                 continue;
             }
 
@@ -215,8 +217,9 @@ public class SchedulePreviewService {
         }
 
         if (!tasks.isEmpty()) {
-            SchedulingContext context = new SchedulingContext(
-                    now, horizonStart.atStartOfDay(), horizonEnd.plusDays(1).atStartOfDay());
+            // 범위 끝은 후보를 만든 끝(candidateEnd)과 같아야 한다 — 말한 범위가 자정을 넘으면("새벽 2시까지") 후보는 그 끝까지
+            // 있는데 범위가 자정에서 끊기면 하드 제약이 자정 뒤 후보를 전부 막아 "못 넣은 항목"으로 빠진다.
+            SchedulingContext context = new SchedulingContext(now, horizonStart.atStartOfDay(), candidateEnd);
             SchedulingPlan solved = solverService.solve(new SchedulingPlan(tasks, busyWindows, context));
             for (SchedulingTask task : solved.getTasks()) {
                 if (task.isScheduled()) {
@@ -230,7 +233,8 @@ public class SchedulePreviewService {
                             .reason(reasonFor(task.getAssignedSlot().confidence()))
                             .build());
                 } else {
-                    unplaced.add(new UnplacedItemDto(task.getProposalItemId(), task.getTitle(), "배치 가능한 시간이 부족함"));
+                    unplaced.add(UnplacedItemDto.builder().proposalItemId(task.getProposalItemId()).title(task.getTitle())
+                            .reason("배치 가능한 시간이 부족함").expectedMinutes(task.getDurationMinutes()).build());
                 }
             }
         }
@@ -241,6 +245,14 @@ public class SchedulePreviewService {
                         .source(w.source()).confidence(w.confidence()).reason(w.reason())
                         .build())
                 .toList();
+
+        if (!unplaced.isEmpty()) {
+            List<BusyWindow> occupied = new ArrayList<>(busyWindows);
+            placed.forEach(p -> occupied.add(new BusyWindow(p.getScheduledStartAt(), p.getScheduledEndAt(), p.getTitle())));
+            List<AvailabilityWindow> later = proposal.getPlanEndDate() == null ? List.of()
+                    : laterWindows(userId, proposal, horizonEnd, aiUnavailable, overrides, occupied);
+            unplaced = withHints(unplaced, availability.windows(), occupied, later, now);
+        }
 
         logAvailabilityByDay(proposalId, horizonStart, horizonEnd, availability, placed);
 
@@ -343,6 +355,110 @@ public class SchedulePreviewService {
                 .unplacedItems(readList(stored.getUnplacedItems(), UnplacedItemDto[].class))
                 .computedAt(stored.getComputedAt())
                 .build();
+    }
+
+    // ===== 못 넣은 항목의 처리 힌트 =====
+
+    /** 줄여 넣기를 권할 최소 길이(분). 이보다 짧게 줄이는 건 사실상 빼는 것이다. */
+    static final int MIN_FIT_MINUTES = 15;
+    /** 다음 빈 시간을 찾는 기간(계획 기간 다음 날부터). */
+    static final int NEXT_SLOT_SEARCH_DAYS = 7;
+    /** 힌트끼리 붙지 않게 두는 간격 — 솔버의 선호 여유와 같다. */
+    static final int HINT_BUFFER_MINUTES = 15;
+
+    /** 계획 기간이 끝난 다음 날부터 7일의 빈 시간. 말한 시간 조건은 계획 기간 안의 것이라 여기엔 쓰지 않는다. */
+    private List<AvailabilityWindow> laterWindows(Long userId, AiProposal proposal, LocalDate horizonEnd,
+                                                  List<UnavailableWindowSpec> aiUnavailable,
+                                                  List<AvailabilityOverrideRequest> overrides, List<BusyWindow> occupied) {
+        LocalDate from = horizonEnd.plusDays(1);
+        LocalDate to = from.plusDays(NEXT_SLOT_SEARCH_DAYS - 1L);
+        try {
+            AvailabilityEstimateResult raw = AvailabilityEstimateService.estimateFor(availabilityEstimateService, userId,
+                    from, to, aiUnavailable, overrides, previewScenario(userId, proposal));
+            occupied.addAll(raw.busyWindows());
+            return com.jungwoo.project.memo.plan.PlanPlacementService.splitAtMidnight(raw.windows());
+        } catch (RuntimeException e) {
+            // 힌트는 덤이다 — 못 구해도 미리보기는 그대로 돌려준다.
+            log.warn("다음 빈 시간 계산 실패 - 힌트 없이 진행. proposalId={}", proposal.getProposalId(), e);
+            return List.of();
+        }
+    }
+
+    /**
+     * 못 넣은 항목마다 (1) 계획 기간 안에서 줄이면 들어가는 길이, (2) 기간 뒤 가장 가까운 빈 시간을 붙인다. 항목 순서대로
+     * 욕심껏 나눠 준다 — 두 항목이 같은 빈 시간을 권하면 둘 다 고른 순간 겹치기 때문이다.
+     */
+    List<UnplacedItemDto> withHints(List<UnplacedItemDto> unplaced, List<AvailabilityWindow> inside,
+                                    List<BusyWindow> occupied, List<AvailabilityWindow> later, LocalDateTime now) {
+        List<LocalDateTime[]> taken = new ArrayList<>();
+        occupied.forEach(b -> taken.add(new LocalDateTime[]{b.startAt(), b.endAt()}));
+        List<LocalDateTime[]> takenLater = new ArrayList<>(taken);
+        List<UnplacedItemDto> out = new ArrayList<>();
+        for (UnplacedItemDto u : unplaced) {
+            int minutes = u.getExpectedMinutes() == null ? 0 : u.getExpectedMinutes();
+            UnplacedItemDto.UnplacedItemDtoBuilder hinted = UnplacedItemDto.builder().proposalItemId(u.getProposalItemId())
+                    .title(u.getTitle()).reason(u.getReason()).expectedMinutes(u.getExpectedMinutes());
+
+            LocalDateTime[] best = null;
+            for (LocalDateTime[] gap : freeGaps(inside, taken, now)) {
+                if (best == null || minutesOf(gap) > minutesOf(best)) {
+                    best = gap;
+                }
+            }
+            if (best != null) {
+                LocalDateTime fitStart = roundUpToGranularity(best[0]);
+                long room = fitStart.isBefore(best[1]) ? Duration.between(fitStart, best[1]).toMinutes() : 0;
+                int fit = (int) (room / 5 * 5);
+                if (fit >= MIN_FIT_MINUTES && (minutes <= 0 || fit < minutes)) {
+                    hinted.fitMinutes(fit).fitStartAt(fitStart);
+                    taken.add(new LocalDateTime[]{fitStart, fitStart.plusMinutes(fit + HINT_BUFFER_MINUTES)});
+                }
+            }
+
+            if (minutes > 0) {
+                for (LocalDateTime[] gap : freeGaps(later, takenLater, now)) {
+                    LocalDateTime start = roundUpToGranularity(gap[0]);
+                    LocalDateTime end = start.plusMinutes(minutes);
+                    if (!end.isAfter(gap[1])) {
+                        hinted.nextSlotStartAt(start).nextSlotEndAt(end);
+                        takenLater.add(new LocalDateTime[]{start, end.plusMinutes(HINT_BUFFER_MINUTES)});
+                        break;
+                    }
+                }
+            }
+            out.add(hinted.build());
+        }
+        return out;
+    }
+
+    /** 빈 시간 창에서 이미 찬 구간과 지난 시각을 뺀 조각들(시작 순). */
+    static List<LocalDateTime[]> freeGaps(List<AvailabilityWindow> windows, List<LocalDateTime[]> taken, LocalDateTime now) {
+        List<LocalDateTime[]> gaps = new ArrayList<>();
+        List<LocalDateTime[]> sortedTaken = new ArrayList<>(taken);
+        sortedTaken.sort(Comparator.comparing(t -> t[0]));
+        for (AvailabilityWindow w : windows) {
+            LocalDateTime cursor = w.startAt().isBefore(now) ? now : w.startAt();
+            for (LocalDateTime[] t : sortedTaken) {
+                if (!t[1].isAfter(cursor) || !t[0].isBefore(w.endAt())) {
+                    continue;
+                }
+                if (t[0].isAfter(cursor)) {
+                    gaps.add(new LocalDateTime[]{cursor, t[0]});
+                }
+                if (t[1].isAfter(cursor)) {
+                    cursor = t[1];
+                }
+            }
+            if (cursor.isBefore(w.endAt())) {
+                gaps.add(new LocalDateTime[]{cursor, w.endAt()});
+            }
+        }
+        gaps.sort(Comparator.comparing(g -> g[0]));
+        return gaps;
+    }
+
+    private static long minutesOf(LocalDateTime[] span) {
+        return Duration.between(span[0], span[1]).toMinutes();
     }
 
     // ===== 후보 시간 생성 =====
