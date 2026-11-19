@@ -74,7 +74,7 @@
 
 ### ai_messages
 대화 메시지(USER/ASSISTANT, (user_id, idempotency_key) 유일로 중복 호출 차단) · `2026-08-05-ai-consultation-conversations`
-- 열: message_id, conversation_id, role(USER|ASSISTANT), content, response_type, reply_to_message_id, idempotency_key, status(PROCESSING|COMPLETED|FAILED), consult_json
+- 열: message_id, conversation_id, role(USER|ASSISTANT), content, response_type, reply_to_message_id, idempotency_key, status(PROCESSING|COMPLETED|FAILED), message_kind(USER_TEXT|ACTION_ONLY|NULL=옛 행·ASSISTANT, `2026-11-19-message-kind`), consult_json
 - UK(reply_to_message_id) UK(user_id,idempotency_key) IX(conversation_id,message_id) · 참조: conversation_id→ai_conversations
 
 ### ai_message_photos

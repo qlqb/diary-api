@@ -1,5 +1,24 @@
 # 99. Change Log
 
+## 2026-11-19 — 긴 상담 대화에서 사용자 의도가 계획 생성기에 닿지 않던 문제
+
+대화 2170(11-18)에서 세 번째로 만든 초안이 "JSTL부터 역순으로"를 잃고 각 과목의 맨 앞 단원으로 나왔다. 원인·변경·한계는
+`docs/handoff/consult-intent-2026-11-19.md`.
+
+- 계획 지시문: "최근 사용자 발언 8개"가 아니라 글자 예산으로 담는다. 버튼 자리표시 문구·전송 실패 메시지는 사용자 발언이
+  아니다(`ai_messages.message_kind`, `ConversationMessages`). 싣지 못한 발언 수는 지시문 머리말에 남는다.
+- 범위 추출·자료 선택·계획 호출이 같은 지시문을 받고, 유효한 합의는 자료 선택에도 넘어간다(합의가 바뀌면 자료를 다시 고른다).
+- 초안 응답에 `scopeReport.intentWarnings` — 앞선 발언 누락·잘림, 읽지 못한 범위, 일부 기간에만 해당하는 합의.
+- "이번 초안" 합의는 초안 흐름이 아니라 (대화, 계획 기간)을 따라간다. 대화에서 다시 만든 초안, 버리고 다시 요청한 초안에도
+  남고, 다른 기간의 계획에는 넘어가지 않는다. 자정을 넘겨 이어서 하는 하루짜리 계획에는 새벽 4시 전까지 이어진다.
+- 계획 만들기 버튼의 약한 승인: 제안 카드가 전제로 보여 준 AI 정리만, 그 카드의 계획 기간과 정확히 같은 초안에만 유효하다.
+  항목을 "수락됨"으로 바꾸지 않는다.
+- 마이그레이션 `docs/sql/2026-11-19-message-kind.sql`(추가형). 설정: `plan.draft.instruction-chars`,
+  `plan.draft.instruction-message-chars`, `plan.brief.day-cutoff`, `plan.brief.unbound-max-age-days`,
+  `plan.brief.implicit-accept.enabled`.
+- 실모델 재현(`scripts/ai-baseline/verify-consult-intent-2026-11-19.py`, 격리 DB): 같은 대화 흐름으로 만든 세 번째 초안이 범위를
+  지켰다. 버튼 승인은 실모델로 끝까지 돌려 보지 못했다(모델이 그 전에 말로 수락 처리) — 단위 테스트로만 확인.
+
 ## 2026-11-11 — 실행 조각에 과목을 연결할 때 사용자 소유인지 확인한다
 
 10-07에 만들어 두고 합치지 않았던 `fix/execution-course-ownership`을 합쳤다.
