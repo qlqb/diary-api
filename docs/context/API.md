@@ -273,7 +273,8 @@
 **PlanController** `plan/` · prefix `/api/plans`
 - POST /api/plans/draft — 계획 초안 생성
 - POST /api/plans/drafts/{proposalId}/items:regenerate — 판단 유지, 조각만 재생성
-- POST /api/plans/proposals/{proposalId}/redraft — 같은 조건으로 초안 다시 만들기
+- POST /api/plans/proposals/{proposalId}/redraft — 같은 조건으로 초안 다시 만들기(intensity를 주면 그 강도로)
+- POST /api/plans/proposals/{proposalId}/reinstate — 이전 초안으로(다시 만들기가 대체한 초안 되살리기, 409 E409_055)
 - PUT /api/plans/proposals/{proposalId}/review-state — 초안 검토 상태 저장(version 409)
 - GET /api/plans/draft/progress — 초안 생성 진행 단계(모르는 키는 known=false)
 - GET /api/plans/proposals/{proposalId}/draft — 저장된 초안 다시 읽기(모델 호출 없음)

@@ -614,6 +614,8 @@ state, courseId}]`가 추가됐다.
 |---|---|---|
 | POST | `/api/plans/draft` | 요청에 `requestedMaterialIds?: number[]`, `requestedSectionIds?: number[]`(이번 요청의 지정 자료 — 영구 연결 아님)가 추가됐다 |
 | POST | `/api/plans/proposals/{proposalId}/redraft` | `{excludeTopicIds?: number[], requestedMaterialIds?: number[]}`. 초안을 만든 요청(기간·강도·제목·지시·범위·지정 자료·대화)을 그대로 쓰고, 보낸 필드만 바꾼다(null이면 저장된 값 유지, 빈 배열이면 비움). 새 초안을 저장(상담 초안이면 같은 대화)하고 옛 초안을 DISMISSED로 바꾼다. 응답은 `PlanDraftResponse` |
+| POST | `/api/plans/proposals/{proposalId}/redraft` | (2026-11-29) 본문에 `intensity?: LIGHT\|NORMAL\|HIGH\|FOCUSED`. 주면 그 강도로 다시 짜고 새 초안의 요청 맥락에 남긴다(이후 다시 만들기도 이어 씀). null이면 저장된 강도 유지 |
+| POST | `/api/plans/proposals/{proposalId}/reinstate` | (2026-11-29) 「이전 초안으로」. 본문 `{replacingProposalId: number}`. 다시 만들기가 대체한 초안(`proposalId`, DISMISSED·미만료)을 PROPOSED로 되살리고, 그것을 대체한 초안(`replacingProposalId`, PROPOSED이고 `plan_request_json.previousProposalId`가 `proposalId`)을 DISMISSED로 바꾼다. 한 트랜잭션·두 행 잠금. 조건이 안 맞으면 409 `E409_055`, 남의 초안·없는 초안은 404. 응답은 `GET /proposals/{id}/draft`와 같은 `PlanDraftResponse` |
 
 응답 `PlanDraftResponse`에 추가된 필드:
 

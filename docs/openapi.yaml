@@ -614,6 +614,31 @@ paths:
             '*/*':
               schema:
                 $ref: "#/components/schemas/PlanDraftResponse"
+  /api/plans/proposals/{proposalId}/reinstate:
+    post:
+      tags:
+      - plan-controller
+      operationId: reinstate
+      parameters:
+      - name: proposalId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlanReinstateRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PlanDraftResponse"
   /api/plans/proposals/{proposalId}/confirm:
     post:
       tags:
@@ -5855,8 +5880,21 @@ components:
           items:
             type: integer
             format: int64
+        intensity:
+          type: string
+          enum:
+          - LIGHT
+          - NORMAL
+          - HIGH
+          - FOCUSED
         requestKey:
           type: string
+    PlanReinstateRequest:
+      type: object
+      properties:
+        replacingProposalId:
+          type: integer
+          format: int64
     AiProposalItemResponse:
       type: object
       properties:

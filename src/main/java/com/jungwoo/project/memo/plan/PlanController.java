@@ -34,6 +34,7 @@ import java.util.List;
  *
  * POST /api/plans/draft                        초안 생성 (아직 아무것도 저장되지 않는다)
  * POST /api/plans/proposals/{proposalId}/confirm  확정 (execution_items + plan_versions)
+ * POST /api/plans/proposals/{proposalId}/reinstate  이전 초안으로(다시 만들기가 대체한 초안 되살리기)
  * GET  /api/plans?date=&courseId=              그 날짜를 포함하는 계획 목록
  * GET  /api/plans/{planVersionId}              계획 하나
  * GET  /api/plans/{planVersionId}/items         이 계획의 현재 항목 (planKey 기준)
@@ -97,6 +98,21 @@ public class PlanController {
             @PathVariable Long proposalId,
             @RequestBody(required = false) com.jungwoo.project.memo.plan.dto.PlanRedraftRequest request) {
         return ResponseEntity.ok(planDraftService.redraft(principal.getUserId(), proposalId, request));
+    }
+
+    /**
+     * 「이전 초안으로」. 다시 만들기가 대체한 초안(proposalId)을 되살리고 지금 초안(replacingProposalId)을 폐기한다.
+     * 대체 관계가 아니거나 어느 쪽이든 이미 처리·만료됐으면 409. 응답은 저장된 초안 다시 읽기와 같은 모양이다.
+     */
+    @PostMapping("/proposals/{proposalId}/reinstate")
+    public ResponseEntity<PlanDraftResponse> reinstate(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable Long proposalId,
+            @RequestBody com.jungwoo.project.memo.plan.dto.PlanReinstateRequest request) {
+        log.info("POST /api/plans/proposals/{}/reinstate - userId={}, replacing={}", proposalId, principal.getUserId(),
+                request == null ? null : request.getReplacingProposalId());
+        return ResponseEntity.ok(planDraftService.reinstate(principal.getUserId(), proposalId,
+                request == null ? null : request.getReplacingProposalId()));
     }
 
     /**

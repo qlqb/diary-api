@@ -327,7 +327,7 @@ public class PlanDraftService {
             PlanDraftRequest request = PlanDraftRequest.builder()
                     .startDate(context.startDate())
                     .endDate(context.endDate())
-                    .intensity(context.intensity())
+                    .intensity(body != null && body.getIntensity() != null ? body.getIntensity() : context.intensity())
                     .title(context.title())
                     .instruction(context.instruction())
                     .courseIds(context.courseIds())
@@ -346,8 +346,10 @@ public class PlanDraftService {
             PeriodPlanDraftGenerator.Origin origin = new PeriodPlanDraftGenerator.Origin(context.conversationId(),
                     null, requestKey, proposalId, flowRoot);
             Generated generated = generate(userId, request, origin, context, stage -> progress.stage(requestKey, stage));
-            log.info("같은 조건으로 초안 다시 만들기: userId={}, 원본 proposalId={}, 제외={}개, 지정자료={}개, 선택 재사용={}",
-                    userId, proposalId, request.getExcludeTopicIds() == null ? 0 : request.getExcludeTopicIds().size(),
+            log.info("같은 조건으로 초안 다시 만들기: userId={}, 원본 proposalId={}, 강도={}(저장={}), 제외={}개, 지정자료={}개, "
+                            + "선택 재사용={}",
+                    userId, proposalId, generated.spec().intensity(), context.intensity(),
+                    request.getExcludeTopicIds() == null ? 0 : request.getExcludeTopicIds().size(),
                     request.getRequestedMaterialIds() == null ? 0 : request.getRequestedMaterialIds().size(),
                     generated.extras() != null && generated.extras().selectionReused());
             PlanDraftResponse response = persistSuperseding(userId, generated, context.conversationId(), proposalId);
@@ -373,6 +375,65 @@ public class PlanDraftService {
             }
             return persistInTransaction(userId, generated, conversationId, null, supersededId);
         });
+    }
+
+    /**
+     * 「이전 초안으로」. 다시 만들기(redraft)가 대체한 초안을 그대로 되살리고, 대체한 초안을 폐기한다. 모델을 부르지 않는다.
+     *
+     * <p>한 트랜잭션에서 두 제안을 잠그고(FOR UPDATE, id 순서로 — 반대 방향 요청과 교착하지 않게) 다음을 확인한다:
+     * 되살릴 초안이 DISMISSED이고 만료되지 않았으며, 대체한 초안이 아직 PROPOSED이고, 대체한 초안의 요청 맥락
+     * (plan_request_json.previousProposalId)이 정말 되살릴 초안을 가리킨다. 다시 만들기만 그 값을 채우므로(redraft의
+     * Origin.previousProposalId) 확정·사용자 폐기로 DISMISSED가 된 초안이나 상관없는 초안은 되살릴 수 없다.
+     *
+     * <p>응답은 저장된 초안 다시 읽기({@link #loadDraft})와 같은 모양이다. 되살린 초안의 검토 상태도 그대로다.
+     *
+     * @param replacingProposalId 지금 열린(되살릴 초안을 대체한) 초안
+     */
+    public PlanDraftResponse reinstate(Long userId, Long proposalId, Long replacingProposalId) {
+        if (proposalId == null || replacingProposalId == null || proposalId.equals(replacingProposalId)) {
+            throw new BadRequestException(ErrorCode.INVALID_INPUT_VALUE);
+        }
+        transactions.executeWithoutResult(status -> {
+            boolean targetFirst = proposalId < replacingProposalId;
+            AiProposal first = aiProposalMapper.findByIdAndUserIdForUpdate(
+                    targetFirst ? proposalId : replacingProposalId, userId);
+            AiProposal second = aiProposalMapper.findByIdAndUserIdForUpdate(
+                    targetFirst ? replacingProposalId : proposalId, userId);
+            AiProposal target = targetFirst ? first : second;
+            AiProposal replacing = targetFirst ? second : first;
+            if (target == null || replacing == null) {
+                throw new NotFoundException(ErrorCode.AI_PROPOSAL_NOT_FOUND);
+            }
+            PlanRequestContext replacingContext = readRequestContext(replacing.getPlanRequestJson());
+            Long superseded = replacingContext == null ? null : replacingContext.previousProposalId();
+            String refusal = null;
+            if (target.getStatus() != AiProposalStatus.DISMISSED) {
+                refusal = "되살릴 초안이 DISMISSED가 아니다(" + target.getStatus() + ")";
+            } else if (replacing.getStatus() != AiProposalStatus.PROPOSED) {
+                refusal = "대체한 초안이 열려 있지 않다(" + replacing.getStatus() + ")";
+            } else if (!proposalId.equals(superseded)) {
+                refusal = "대체 관계가 아니다(previousProposalId=" + superseded + ")";
+            } else if (target.getExpiresAt() != null && target.getExpiresAt().isBefore(LocalDateTime.now())) {
+                refusal = "되살릴 초안이 만료됐다(" + target.getExpiresAt() + ")";
+            }
+            if (refusal != null) {
+                log.info("이전 초안으로 되돌리기 거절: userId={}, proposalId={}, replacing={}, {}", userId, proposalId,
+                        replacingProposalId, refusal);
+                throw new ConflictException(ErrorCode.PLAN_DRAFT_REINSTATE_UNAVAILABLE);
+            }
+            LocalDateTime now = LocalDateTime.now();
+            aiProposalMapper.updateStatusAndRespondedAt(proposalId, userId, AiProposalStatus.PROPOSED, null);
+            aiProposalMapper.updateStatusAndRespondedAt(replacingProposalId, userId, AiProposalStatus.DISMISSED, now);
+            // 다음 상담이 "아직 적용하지 않은 초안"으로 되살린 초안을 보게 한다(합의의 마지막 초안을 되돌린다).
+            PlanRequestContext targetContext = readRequestContext(target.getPlanRequestJson());
+            if (targetContext != null && targetContext.briefId() != null) {
+                Long flowRoot = targetContext.flowRootProposalId() != null ? targetContext.flowRootProposalId() : proposalId;
+                planBriefService.markProposal(userId, targetContext.briefId(), proposalId, flowRoot,
+                        target.getPlanStartDate(), target.getPlanEndDate());
+            }
+            log.info("이전 초안으로 되돌렸다: userId={}, 되살림={}, 폐기={}", userId, proposalId, replacingProposalId);
+        });
+        return loadDraft(userId, proposalId);
     }
 
     PlanRequestContext readRequestContext(String json) {

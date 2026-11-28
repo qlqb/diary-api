@@ -226,6 +226,9 @@ public enum ErrorCode {
     PLAN_SCENARIO_CHANGED(HttpStatus.CONFLICT, "E409_053", "이 계획이 기대는 변경이 바뀌었어요. 계획을 다시 만들어 주세요"),
     /** 자료 분석 적용·버리기: 잠그고 다시 보니 이미 DRAFT가 아니다(동시 요청·다른 탭에서 먼저 처리). */
     MATERIAL_ANALYSIS_ALREADY_RESOLVED(HttpStatus.CONFLICT, "E409_054", "이미 적용했거나 버린 분석 결과입니다"),
+    /** 「이전 초안으로」: 지금 초안이 그 초안을 대체한 것이 아니거나, 어느 한쪽이 이미 확정·폐기·만료됐다. */
+    PLAN_DRAFT_REINSTATE_UNAVAILABLE(HttpStatus.CONFLICT, "E409_055",
+            "이전 초안으로 되돌릴 수 없어요. 이미 확정했거나 다른 초안으로 바뀌었어요"),
 
     // ===== 410 Gone =====
     MATERIAL_ORIGINAL_REMOVED(HttpStatus.GONE, "E410_001", "원본 사진은 지워졌어요(읽은 글은 남아 있어요)"),
