@@ -218,37 +218,42 @@ public class PeriodPlanDraftGenerator {
     @Value("${ai.context.default-time-zone:Asia/Seoul}")
     private String defaultTimeZoneId = "Asia/Seoul";
 
-    /** 한 생성의 정상 모델 호출 상한(선택 1~2 + 계획 1~2). */
-    @Value("${plan.draft.max-normal-calls:4}")
-    private int maxNormalCalls = 4;
+    /*
+     * (2026-11-28) 예전에는 정상 호출 4회·전체 5회·입력 9만 토큰·200초·선택적 호출 기한 75초·조회 2라운드였다. 상한에 걸려
+     * "추가 읽기를 거절"하고 덜 읽은 초안을 내는 일이 잦아 정상 호출 6회·전체 7회, 토큰·시간은 +50%, 조회는 한 라운드 더
+     * (3라운드)로 올렸다. 예산이 남으면 추가 읽기를 한 번 더 할 수 있다.
+     */
+    /** 한 생성의 정상 모델 호출 상한(선택 1~2 + 계획 1~2 + 추가 읽기 뒤 계획). */
+    @Value("${plan.draft.max-normal-calls:6}")
+    private int maxNormalCalls = 6;
 
     /** 형식·검증 오류의 복구 호출 상한. */
     @Value("${plan.draft.max-recovery-calls:1}")
     private int maxRecoveryCalls = 1;
 
     /** 요청 전체 모델 호출 상한. */
-    @Value("${plan.draft.max-total-calls:5}")
-    private int maxTotalCalls = 5;
+    @Value("${plan.draft.max-total-calls:7}")
+    private int maxTotalCalls = 7;
 
     /** 한 회차의 입력 토큰 합 상한(선택 + 계획 + 추가 읽기 + 복구). */
-    @Value("${plan.draft.max-total-input-tokens:90000}")
-    private int maxTotalInputTokens = 90000;
+    @Value("${plan.draft.max-total-input-tokens:135000}")
+    private int maxTotalInputTokens = 135000;
 
     /** 한 회차의 전체 경과 시간 상한(초). 넘으면 새 호출을 시작하지 않는다. */
-    @Value("${plan.draft.max-elapsed-seconds:200}")
-    private int maxElapsedSeconds = 200;
+    @Value("${plan.draft.max-elapsed-seconds:300}")
+    private int maxElapsedSeconds = 300;
 
     /** 선택적 호출(펼친 선택·추가 읽기 뒤 계획)을 새로 시작할 수 있는 마지막 시점(초). */
-    @Value("${plan.draft.optional-call-deadline-seconds:75}")
-    private int optionalCallDeadlineSeconds = 75;
+    @Value("${plan.draft.optional-call-deadline-seconds:112}")
+    private int optionalCallDeadlineSeconds = 112;
 
     /** 선택 호출 한 번의 입력 예산(선택기와 같은 값 — 펼친 선택을 허용할지 셈할 때 쓴다). */
     @Value("${plan.selection.input-token-budget:16000}")
     private int selectionInputTokenBudget = 16000;
 
     /** 본문 조회 라운드 상한(첫 조회 + 추가 읽기). */
-    @Value("${plan.draft.max-retrieval-rounds:2}")
-    private int maxRetrievalRounds = 2;
+    @Value("${plan.draft.max-retrieval-rounds:3}")
+    private int maxRetrievalRounds = 3;
 
     /** [상담 기록]에 싣는 글자 예산. */
     @Value("${plan.draft.conversation-chars:4000}")

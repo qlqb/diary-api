@@ -38,7 +38,10 @@ public final class TurnWorkspace {
     /** 도구 결과 원문(잘라서). 답변 단계가 제목·시각·원인을 그대로 근거로 쓴다. */
     private final List<String> details = new ArrayList<>();
     private int detailChars;
-    static final int MAX_DETAIL_CHARS = 6000;
+    /** (2026-11-28) 예전에는 결과 하나 1500자·전체 6000자·확인 목록 20개였다. 답변 단계가 근거를 잃지 않게 두 배로 올렸다. */
+    static final int MAX_DETAIL_CHARS = 12000;
+    static final int MAX_DETAIL_PER_RESULT = 3000;
+    static final int MAX_CHECKED = 40;
 
     /**
      * @param no       모델과 화면이 쓰는 번호(1부터)
@@ -129,7 +132,7 @@ public final class TurnWorkspace {
     }
 
     public void checked(String what) {
-        if (checked.size() < 20) {
+        if (checked.size() < MAX_CHECKED) {
             checked.add(what);
         }
     }
@@ -143,7 +146,8 @@ public final class TurnWorkspace {
         if (result == null) {
             return;
         }
-        String line = toolName + " → " + (result.length() > 1500 ? result.substring(0, 1500) + "…(잘림)" : result);
+        String line = toolName + " → " + (result.length() > MAX_DETAIL_PER_RESULT
+                ? result.substring(0, MAX_DETAIL_PER_RESULT) + "…(잘림)" : result);
         if (detailChars + line.length() > MAX_DETAIL_CHARS) {
             if (details.isEmpty() || !details.get(details.size() - 1).startsWith("(이후 도구 결과")) {
                 details.add("(이후 도구 결과는 길이 상한으로 싣지 못했다)");

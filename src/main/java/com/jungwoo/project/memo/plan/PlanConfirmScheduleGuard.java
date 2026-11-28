@@ -66,8 +66,8 @@ public class PlanConfirmScheduleGuard {
     }
 
     /**
-     * @param condition 초안에 고정한 말한 시간 조건. 범위가 있으면 각 항목이 그 범위 안이고 제외 구간과 겹치지 않아야 한다. 확정할
-     *                  항목끼리도 겹치면 안 된다. 없으면 null(기존 검사만)
+     * @param condition 초안에 고정한 말한 시간 조건. 제외 구간과 겹치면 경고만 남긴다(2026-11-28). 확정할 항목끼리는 겹치면
+     *                  안 된다. 없으면 null
      */
     public void ensureNoConflicts(Long userId, LocalDate planStart, LocalDate planEnd,
                                   List<AiProposalApplyRequest.EditedProposalItem> editedItems,
@@ -121,7 +121,7 @@ public class PlanConfirmScheduleGuard {
         }
     }
 
-    /** 말한 범위 밖·제외 구간·확정 항목끼리의 겹침. 같은 409 목록에 reason으로 구분해 싣는다. */
+    /** 확정 항목끼리의 겹침(같은 409 목록에 reason으로 구분해 싣는다). 제외 구간과의 겹침은 경고 로그만 남긴다. */
     static List<Map<String, Object>> studyTimeViolations(List<AiProposalApplyRequest.EditedProposalItem> timed,
                                                          com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition,
                                                          LocalDate from, LocalDate to) {
@@ -139,22 +139,16 @@ public class PlanConfirmScheduleGuard {
         if (study == null) {
             return out;
         }
-        java.util.Set<LocalDate> covered = new java.util.HashSet<>();
-        study.windows().forEach(w -> covered.add(w.start().toLocalDate()));
+        /*
+         * (2026-11-28) 예전에는 확정 항목이 말한 공부 시간 밖이면(OUTSIDE_STUDY_TIME), 말한 제외 시간과 겹치면(IN_EXCLUSION)
+         * 확정을 거절했다. 확정 직전의 시각은 사용자가 직접 옮긴 값일 수 있고, 그 편집이 최신 의사다. 이제 공부 시간 밖은
+         * 보지 않고, 제외 시간과 겹치면 경고 로그만 남긴다. 기존 일정과의 겹침·항목끼리 겹침은 그대로 거절한다(데이터 보호).
+         */
         for (var edit : timed) {
-            LocalDate day = edit.getScheduledStartAt().toLocalDate();
-            // 말한 범위가 그날 시작했거나, 전날 시작한 범위가 자정을 넘어 이 항목 시작 전까지 이어질 때만 그 범위로 검사한다.
-            boolean dayCovered = covered.contains(day) || study.windows().stream()
-                    .anyMatch(w -> w.start().toLocalDate().isBefore(day) && w.end().isAfter(edit.getScheduledStartAt()));
-            boolean inside = study.windows().stream().anyMatch(w -> !edit.getScheduledStartAt().isBefore(w.start())
-                    && !edit.getScheduledEndAt().isAfter(w.end()));
-            if (dayCovered && !study.windows().isEmpty() && !inside) {
-                out.add(violation(edit, "OUTSIDE_STUDY_TIME", "말한 공부 시간 밖이다"));
-            }
             for (var x : study.exclusions()) {
                 if (edit.getScheduledStartAt().isBefore(x.end()) && x.start().isBefore(edit.getScheduledEndAt())) {
-                    out.add(violation(edit, "IN_EXCLUSION", "말한 제외 시간(" + x.start().toLocalTime() + "~"
-                            + x.end().toLocalTime() + ")과 겹친다"));
+                    log.warn("계획 확정: 항목 {}이(가) 말한 제외 시간({}~{})과 겹친다 — 사용자 편집으로 보고 그대로 둔다",
+                            edit.getProposalItemId(), x.start().toLocalTime(), x.end().toLocalTime());
                 }
             }
         }

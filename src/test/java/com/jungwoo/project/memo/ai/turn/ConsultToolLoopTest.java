@@ -102,6 +102,7 @@ class ConsultToolLoopTest {
         assertThat(ws.limitNotes()).isEmpty();
     }
 
+    /* (2026-11-28) 도구 단계 모델 호출 상한을 5회에서 8회로 올렸다. */
     @Test
     void 모델_호출_상한에_닿으면_멈추고_미완료로_남긴다() {
         ChatModel model = mock(ChatModel.class);
@@ -110,22 +111,23 @@ class ConsultToolLoopTest {
 
         TurnWorkspace ws = loop(model, List.of(a)).run(ws(), "ctx", "msg", null);
 
-        assertThat(ws.modelCalls()).isEqualTo(5);
+        assertThat(ws.modelCalls()).isEqualTo(8);
         assertThat(ws.limitNotes()).anyMatch(n -> n.contains("모델 호출 상한"));
         assertThat(ConsultToolLoop.answerBlock(ws)).contains("미완료").contains("확인한 것과 확인하지 못한 것");
     }
 
+    /* (2026-11-28) 도구 호출 상한을 12회에서 20회로 올렸다. */
     @Test
     void 도구_호출_상한을_넘는_호출은_실행하지_않는다() {
         ChatModel model = mock(ChatModel.class);
-        String[] many = new String[13];
+        String[] many = new String[21];
         java.util.Arrays.fill(many, "a");
         when(model.call(any(Prompt.class))).thenReturn(toolCalls(many), done());
         CountingTool a = new CountingTool("a", null);
 
         TurnWorkspace ws = loop(model, List.of(a)).run(ws(), "ctx", "msg", null);
 
-        assertThat(a.calls.get()).isEqualTo(12);
+        assertThat(a.calls.get()).isEqualTo(20);
         assertThat(ws.limitNotes()).anyMatch(n -> n.contains("도구 호출 상한"));
     }
 

@@ -51,15 +51,22 @@ public class ConsultToolLoop {
     @Value("${ai.consultation.model:}")
     private String model;
 
-    /** 도구 단계의 모델 호출 상한. 답변 호출 1회를 더해 턴당 상한(기본 6)이 된다. */
-    @Value("${ai.consult.tools.max-model-calls:5}")
-    private int maxModelCalls = 5;
+    /*
+     * (2026-11-28) 예전에는 모델 호출 5회·도구 호출 12회·60초·출력 1500토큰이었다. 상한에 걸려 도구 단계가 미완료로 끝나는
+     * 일을 줄이려고 8회·20회·90초·2500토큰으로 올렸다. 턴 전체 상한은 AiConversationService.MAX_MODEL_CALLS_PER_TURN이 따로 본다.
+     */
+    /** 도구 단계의 모델 호출 상한. */
+    @Value("${ai.consult.tools.max-model-calls:8}")
+    private int maxModelCalls = 8;
 
-    @Value("${ai.consult.tools.max-tool-calls:12}")
-    private int maxToolCalls = 12;
+    @Value("${ai.consult.tools.max-tool-calls:20}")
+    private int maxToolCalls = 20;
 
-    @Value("${ai.consult.tools.max-seconds:60}")
-    private int maxSeconds = 60;
+    @Value("${ai.consult.tools.max-seconds:90}")
+    private int maxSeconds = 90;
+
+    /** 도구 단계 한 번의 모델 출력 토큰 상한. */
+    static final int MAX_COMPLETION_TOKENS = 2500;
 
     @Value("${ai.consult.tools.enabled:true}")
     private boolean enabled = true;
@@ -115,7 +122,7 @@ public class ConsultToolLoop {
             callbacks.add(definitionOnly(tool));
         }
         OpenAiChatOptions.Builder options = OpenAiChatOptions.builder().reasoningEffort("none").toolCallbacks(callbacks)
-                .maxCompletionTokens(1500);
+                .maxCompletionTokens(MAX_COMPLETION_TOKENS);
         if (this.model != null && !this.model.isBlank()) {
             options = options.model(this.model);
         }

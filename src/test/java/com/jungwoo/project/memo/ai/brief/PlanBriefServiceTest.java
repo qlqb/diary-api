@@ -417,8 +417,9 @@ class PlanBriefServiceTest {
         assertThat(PlanBriefService.verifyQuote("아무 말", List.of())).isNull();
     }
 
+    /* (2026-11-28) 예전에는 거절된 항목은 사용자가 같은 말을 다시 해도 되살리지 않았다. 이제 사용자 원문이 확인되면 되살린다. */
     @Test
-    void 같은_문장이_다시_오면_새로_만들지_않고_근거만_붙이며_거절된_것은_되살리지_않는다() {
+    void 같은_문장이_다시_오면_새로_만들지_않고_근거만_붙이며_사용자가_다시_말하면_거절된_것도_되살린다() {
         PlanBrief stored = brief(1, service.serialize(List.of(
                 new PlanBriefItem(1, "PRIORITY", "영어회화·빅데이터 우선", "ASSISTANT", false, false, false, "THIS_DRAFT", 501L,
                         null, null, null, null, null, 1, List.of(), null),
@@ -435,8 +436,9 @@ class PlanBriefServiceTest {
         assertThat(view.items()).hasSize(2);
         assertThat(view.items().get(0).grounded()).isTrue();
         assertThat(view.items().get(0).effective()).isTrue();
-        assertThat(view.items().get(1).rejected()).isTrue();
-        assertThat(view.items().get(1).effective()).isFalse();
+        assertThat(view.items().get(1).rejected()).isFalse();
+        assertThat(view.items().get(1).grounded()).isTrue();
+        assertThat(view.items().get(1).effective()).isTrue();
 
         // 과목이 다르면 같은 문장이어도 다른 요청이다.
         when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(null);
@@ -447,8 +449,12 @@ class PlanBriefServiceTest {
         assertThat(two.items()).hasSize(2);
     }
 
+    /*
+     * (2026-11-28) 예전에는 거절된 제안은 어떤 UPDATE로도 되살아나지 않았다. 이제 사용자 원문이 확인되는 UPDATE·ACCEPT는
+     * 되살린다(아래 테스트). 근거 없는 UPDATE는 여전히 거절된 항목을 건드리지 않는다.
+     */
     @Test
-    void 근거_없이_고친_문장은_AI가_고친_후보이고_거절된_제안은_고쳐_써도_되살아나지_않는다() {
+    void 근거_없이_고친_문장은_AI가_고친_후보이고_거절된_제안은_근거_없이_고쳐_쓰면_되살아나지_않는다() {
         PlanBrief stored = brief(1, service.serialize(List.of(
                 new PlanBriefItem(1, "TIME_CONSTRAINT", "영어는 하루 15분", "USER", true, false, false, "THIS_DRAFT", 600L,
                         600L, null, null, null, null, 1, List.of(), null),
@@ -459,7 +465,7 @@ class PlanBriefServiceTest {
 
         PlanBriefService.View view = service.applyTurn(USER, CONV, 610L, 611L, List.of(
                 op("UPDATE", 1, null, "영어는 하루 30분", null, null, null, null),
-                op("UPDATE", 2, null, "금요일 밤은 꼭 비우기", null, null, null, "금요일 밤")), null,
+                op("UPDATE", 2, null, "금요일 밤은 꼭 비우기", null, null, null, "토요일 밤")), null,
                 said(610L, "금요일 밤 말인데"));
 
         PlanBriefItem revised = view.items().get(0);
@@ -469,6 +475,30 @@ class PlanBriefServiceTest {
         assertThat(revised.history()).containsExactly("영어는 하루 15분");
         assertThat(view.items().get(1).text()).isEqualTo("금요일 밤 비우기");
         assertThat(view.items().get(1).rejected()).isTrue();
+    }
+
+    @Test
+    void 거절된_제안도_사용자_원문이_확인되는_UPDATE나_ACCEPT면_되살아난다() {
+        PlanBrief stored = brief(1, service.serialize(List.of(
+                new PlanBriefItem(1, "EXCLUDE", "금요일 밤 비우기", "ASSISTANT", false, true, false, "THIS_DRAFT", 601L,
+                        null, null, null, null, null, 1, List.of(), null),
+                new PlanBriefItem(2, "PRIORITY", "자료구조 우선", "ASSISTANT", false, true, false, "THIS_DRAFT", 601L,
+                        null, null, null, null, null, 1, List.of(), null))));
+        when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(stored);
+        when(mapper.updateItems(eq(1L), eq(USER), eq(1), anyString(), anyString())).thenReturn(1);
+
+        PlanBriefService.View view = service.applyTurn(USER, CONV, 620L, 621L, List.of(
+                op("UPDATE", 1, null, "금요일 밤은 꼭 비우기", null, null, null, "금요일 밤은 꼭 비워줘"),
+                op("ACCEPT", 2, null, null, null, null, null, null)), null,
+                said(620L, "아까 거절했는데 금요일 밤은 꼭 비워줘. 자료구조 우선도 그대로 해줘"));
+
+        PlanBriefItem friday = view.items().get(0);
+        assertThat(friday.rejected()).isFalse();
+        assertThat(friday.text()).isEqualTo("금요일 밤은 꼭 비우기");
+        assertThat(friday.grounded()).isTrue();
+        PlanBriefItem priority = view.items().get(1);
+        assertThat(priority.rejected()).isFalse();
+        assertThat(priority.accepted()).isTrue();
     }
 
     @Test
@@ -488,8 +518,12 @@ class PlanBriefServiceTest {
         assertThat(view.items().get(1).pendingProposal()).isFalse();
     }
 
+    /*
+     * (2026-11-28) 예전에는 speaker=USER여도 문장이 원문 그대로가 아니면 AI 작성으로 낮췄다. 그 때문에 사용자가 말한 조건이
+     * 예산에 안 들어갔다(대화 2164 "4시까지", 2026-10-19). 이제 인용이 사용자 발언에서 확인되면 바꿔 쓴 문장도 사용자 작성이다.
+     */
     @Test
-    void USER라고_해도_자기_말로_정리했으면_작성자는_AI이고_승인이_아니다() {
+    void USER이고_인용이_확인되면_자기_말로_정리했어도_사용자_작성이다() {
         when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(null);
 
         PlanBriefService.View view = service.applyTurn(USER, CONV, 700L, 701L, List.of(
@@ -498,9 +532,9 @@ class PlanBriefServiceTest {
                 said(700L, "자료구조부터 복구하고 싶어. 영어회화랑 빅데이터분석은 끝내고 싶어"));
 
         PlanBriefItem summary = view.items().get(0);
-        assertThat(summary.speaker()).isEqualTo("ASSISTANT");
-        assertThat(summary.accepted()).isFalse();
-        assertThat(summary.effective()).isTrue(); // 근거가 있다
+        assertThat(summary.speaker()).isEqualTo("USER");
+        assertThat(summary.accepted()).isTrue();
+        assertThat(summary.effective()).isTrue();
         PlanBriefItem verbatim = view.items().get(1);
         assertThat(verbatim.speaker()).isEqualTo("USER");
         assertThat(verbatim.accepted()).isTrue();
@@ -530,16 +564,21 @@ class PlanBriefServiceTest {
         assertThat(five.revision()).isEqualTo(1); // 내용이 같으면 판을 올리지 않는다
     }
 
+    /*
+     * (2026-11-28) 예전에는 지난 발언을 근거로 날짜 없는 기간 합의를 만들지 않았다(근거 없음·후보). 이제 근거로 받아들이고,
+     * 날짜는 이번 턴 기준(OFFER 기간, 없으면 이번 주)으로 정한다.
+     */
     @Test
-    void 지난_발언의_이번_주는_지금_기간으로_옮기지_않고_긴_문장은_잘라_근거로_쓰지_않는다() {
+    void 지난_발언도_날짜_없는_기간_합의의_근거가_되고_긴_문장은_잘라_근거로_쓰지_않는다() {
         when(mapper.findByConversationIdAndUserId(CONV, USER)).thenReturn(null);
 
         PlanBriefService.View view = service.applyTurn(USER, CONV, 902L, 903L, List.of(
                 op("ADD", null, "EXCLUDE", "이번 주는 영어 제외", "USER", "PERIOD", null, "이번 주는 영어 빼줘")), null,
                 List.of(new PlanBriefService.UserUtterance(902L, "오늘 계획 짜줘"),
                         new PlanBriefService.UserUtterance(880L, "이번 주는 영어 빼줘")));
-        assertThat(view.items().get(0).grounded()).isFalse();
-        assertThat(view.items().get(0).pendingProposal()).isTrue();
+        assertThat(view.items().get(0).grounded()).isTrue();
+        assertThat(view.items().get(0).pendingProposal()).isFalse();
+        assertThat(view.items().get(0).periodStart()).isNotNull();
 
         String longSentence = "영어는 빼" + "고 다른 것도 생각해 보면".repeat(60) + " 라는 뜻이 아니라 반드시 포함해";
         assertThat(PlanBriefService.verifyQuote("영어는 빼",
@@ -555,8 +594,9 @@ class PlanBriefServiceTest {
                 .satisfies(b -> assertThat(b.until()).isEqualTo("24:00"));
     }
 
+    /* (2026-11-28) 예전에는 지난 발언으로 날짜 없는 기간 합의에 근거를 붙이지 못했다. 이제 붙인다. */
     @Test
-    void 지난_발언으로_기간_합의를_고치지_못하고_범위를_바꾼_수정은_근거만_붙이지_않는다() {
+    void 지난_발언으로도_기간_합의에_근거를_붙이고_범위를_바꾼_수정은_근거만_붙이지_않는다() {
         PlanBrief stored = brief(1, service.serialize(List.of(
                 new PlanBriefItem(1, "EXCLUDE", "영어 제외", "ASSISTANT", false, false, false, "PERIOD", 900L, null,
                         null, null, null, null, 1, List.of(), null, null, null, null, null))));
@@ -566,10 +606,10 @@ class PlanBriefServiceTest {
                 new PlanBriefService.UserUtterance(950L, "이번 계획만 영어 제외해"),
                 new PlanBriefService.UserUtterance(901L, "이번 주는 영어 빼줘"));
 
-        // 같은 문장 UPDATE인데 근거가 지난 발언이고 기간 합의다 → 근거를 붙이지 않는다.
+        // 같은 문장 UPDATE이고 근거가 지난 발언인 기간 합의 → 근거를 붙인다.
         PlanBriefService.View past = service.applyTurn(USER, CONV, 950L, 951L, List.of(
                 op("UPDATE", 1, null, "영어 제외", null, null, null, "이번 주는 영어 빼줘")), null, utterances);
-        assertThat(past.items().get(0).grounded()).isFalse();
+        assertThat(past.items().get(0).grounded()).isTrue();
 
         // 문장은 같지만 범위를 이번 초안으로 좁혔다 → 근거만 붙이는 게 아니라 수정판이다.
         PlanBriefService.View narrowed = service.applyTurn(USER, CONV, 950L, 951L, List.of(

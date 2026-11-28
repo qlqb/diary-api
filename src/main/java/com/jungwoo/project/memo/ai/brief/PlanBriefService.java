@@ -42,8 +42,9 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class PlanBriefService {
 
-    public static final int MAX_OPS_PER_TURN = 8;
-    public static final int MAX_ITEMS = 40;
+    // (2026-11-28) 예전에는 한 턴 op 8개·항목 40개를 넘으면 조용히 버렸다. 이제 20개·80개로 올리고, 넘쳐서 버릴 때는 로그를 남긴다.
+    public static final int MAX_OPS_PER_TURN = 20;
+    public static final int MAX_ITEMS = 80;
     public static final int MAX_TEXT_CHARS = 300;
     static final Set<String> KINDS = Set.of("GOAL", "PRIORITY", "EXCLUDE", "TIME_CONSTRAINT", "FREQUENCY", "SCOPE",
             "DEPTH", "TIME_BUDGET", "PURPOSE",
@@ -76,9 +77,12 @@ public class PlanBriefService {
     @Value("${plan.brief.day-cutoff:04:00}")
     private String dayCutoff = "04:00";
 
-    /** 아직 어떤 초안에도 묶이지 않은 "이번 초안" 합의를 적용하는 최대 일수. 넘으면 오래된 미결 합의로 보고 싣지 않는다. */
-    @Value("${plan.brief.unbound-max-age-days:7}")
-    private int unboundMaxAgeDays = 7;
+    /**
+     * 아직 어떤 초안에도 묶이지 않은 "이번 초안" 합의를 적용하는 최대 일수. 넘으면 오래된 미결 합의로 보고 싣지 않는다.
+     * (2026-11-28) 예전에는 7일이었다. 사용자가 말한 조건이 일주일 만에 사라지는 일을 막을 실패 사례가 없어 30일로 늘렸다.
+     */
+    @Value("${plan.brief.unbound-max-age-days:30}")
+    private int unboundMaxAgeDays = 30;
 
     void setProposalMapper(com.jungwoo.project.memo.ai.AiProposalMapper proposalMapper) {
         this.proposalMapper = proposalMapper;
@@ -685,8 +689,13 @@ public class PlanBriefService {
         LocalDate today = today();
         int applied = 0;
         int seen = 0;
+        int dropped = 0;
         for (PlanBriefOp op : ops) {
-            if (op == null || op.op() == null || seen++ >= MAX_OPS_PER_TURN) {
+            if (op == null || op.op() == null) {
+                continue;
+            }
+            if (seen++ >= MAX_OPS_PER_TURN) {
+                dropped++;
                 continue;
             }
             String kind = op.op().trim().toUpperCase(Locale.ROOT);
@@ -704,25 +713,32 @@ public class PlanBriefService {
                 UserBasis basis = admissibleBasis(op, scope, userMessageId, utterances);
                 StudyTimeCondition timeCondition = "TIME_BUDGET".equals(kindOf(op.kind()))
                         ? timeConditionOf(op, basis, utterances, turnPeriod) : null;
-                // 사용자 말을 그대로 옮긴 문장만 사용자 작성이다. AI가 자기 말로 정리했으면 작성자는 AI, 근거는 그 발언(승인은 아니다).
-                // 시간 합의는 값까지 원문에서 확인돼야 사용자 작성이다 — 문장이 같아도 모델이 적은 시각이 다르면 사용자의 말이 아니다.
+                // (2026-11-28) 예전에는 사용자 말을 글자 그대로 옮긴 문장만 사용자 작성으로 두고, 다르게 정리했으면 AI 제안으로
+                // 낮췄다. 그 때문에 사용자가 말한 조건이 예산에 안 들어갔다(대화 2164 "4시까지", 2026-10-19). 이제 인용이 사용자
+                // 발언에서 확인되면(basis) 문장이 바꿔 쓴 말이어도 speaker=USER를 유지한다.
+                // 시간 합의는 값까지 원문에서 확인돼야 사용자 작성이다 — 모델이 적은 시각이 원문과 다르면 사용자의 말이 아니다(데이터 보호).
                 boolean user = basis != null && PlanBriefItem.SPEAKER_USER.equalsIgnoreCase(op.speaker())
-                        && verbatim(text, basis.sentence())
                         && (timeCondition == null || timeCondition.adopted());
                 String speaker = user ? PlanBriefItem.SPEAKER_USER : PlanBriefItem.SPEAKER_ASSISTANT;
                 LocalDate[] period = resolvePeriod(scope, op, turnPeriod, today);
                 // 같은 문장·같은 적용 범위(초안/기간·날짜·과목)면 같은 항목이다 — 새로 만들지 않고, 근거가 새로 확인됐으면 붙인다.
-                // 범위나 과목이 다르면 다른 요청이다. 거절된 항목은 근거가 붙어도 되살리지 않는다(사용자가 다시 말하면 새 문장으로 온다).
+                // 범위나 과목이 다르면 다른 요청이다.
+                // (2026-11-28) 예전에는 거절된 항목은 근거가 붙어도 되살리지 않았다. 이제 사용자 발언에서 인용이 확인되면(사용자가
+                // 다시 원했다) 거절을 풀고 근거를 붙인다.
                 int same = sameItem(items, text, scope, period, op.courseId());
                 if (same >= 0) {
                     PlanBriefItem existing = items.get(same);
-                    if (basis != null && !existing.grounded() && !existing.rejected()) {
+                    if (basis != null && existing.rejected()) {
+                        items.set(same, existing.revived().withBasis(basis.quote(), basis.messageId(), basis.sentence(), now));
+                        applied++;
+                    } else if (basis != null && !existing.grounded()) {
                         items.set(same, existing.withBasis(basis.quote(), basis.messageId(), basis.sentence(), now));
                         applied++;
                     }
                     continue;
                 }
                 if (items.stream().filter(i -> !i.removed()).count() >= MAX_ITEMS) {
+                    log.warn("계획 합의 항목 상한({}개) — 새 항목을 버린다: kind={}, text={}", MAX_ITEMS, op.kind(), text);
                     continue; // 상한은 새 항목에만 — 기존 항목에 근거를 붙이는 것은 막지 않는다
                 }
                 int id = items.stream().mapToInt(PlanBriefItem::id).max().orElse(0) + 1;
@@ -741,7 +757,9 @@ public class PlanBriefService {
             }
             PlanBriefItem current = items.get(index);
             PlanBriefItem next = switch (kind) {
-                case "ACCEPT" -> current.accepted() || current.rejected() ? null : current.withAccepted(userMessageId, now);
+                // (2026-11-28) 예전에는 거절된 항목은 ACCEPT로 되살아나지 않았다. 이제 사용자가 이 항목을 받아들이면 거절을 푼다.
+                case "ACCEPT" -> current.accepted() && !current.rejected() ? null
+                        : (current.rejected() ? current.revived() : current).withAccepted(userMessageId, now);
                 case "REJECT" -> current.rejected() ? null : current.withRejected(now);
                 case "REMOVE" -> current.removed() ? null : current.withRemoved(now);
                 case "UPDATE" -> {
@@ -750,11 +768,16 @@ public class PlanBriefService {
                     LocalDate end = parseDate(op.periodEnd());
                     boolean datesGiven = start != null && end != null && !end.isBefore(start);
                     boolean sameText = text == null || text.equals(current.text());
-                    if (current.rejected()) {
-                        yield null; // 거절된 제안은 고쳐 쓰는 것으로 되살아나지 않는다
-                    }
                     String scopeNext = op.scope() == null ? current.scope() : scopeOf(op.scope());
                     UserBasis basis = admissibleBasis(op, scopeNext, userMessageId, utterances);
+                    if (current.rejected()) {
+                        // (2026-11-28) 예전에는 거절된 제안은 고쳐 쓰는 것으로 되살아나지 않았다. 이제 사용자 발언에서 인용이
+                        // 확인되면 거절을 풀고 고친다. 근거 없는 UPDATE는 여전히 거절된 항목을 건드리지 않는다.
+                        if (basis == null) {
+                            yield null;
+                        }
+                        current = current.revived();
+                    }
                     if (sameText && !datesGiven && scopeNext.equals(current.scope())) {
                         // 내용은 그대로인데 사용자가 같은 말을 했다 — 근거만 붙인다(판·승인 상태는 그대로).
                         yield basis != null && !current.grounded()
@@ -771,6 +794,9 @@ public class PlanBriefService {
                 items.set(index, next);
                 applied++;
             }
+        }
+        if (dropped > 0) {
+            log.warn("계획 합의 op 상한({}개) 초과 — {}개를 버렸다", MAX_OPS_PER_TURN, dropped);
         }
         return applied;
     }
@@ -858,18 +884,14 @@ public class PlanBriefService {
     }
 
     /**
-     * 근거로 인정할 사용자 발언(ADD·UPDATE 공통). quote가 사용자 발언에 그대로 있어야 하고, 지난 발언을 근거로 날짜 없는
-     * 기간 합의를 만들거나 고치지 않는다 — 지난 발언의 "이번 주"는 그때의 주다(사용자가 다시 말해야 한다).
+     * 근거로 인정할 사용자 발언(ADD·UPDATE 공통). quote가 사용자 발언에 그대로 있어야 한다.
+     * (2026-11-28) 예전에는 지난 발언을 근거로 날짜 없는 기간 합의를 만들거나 고치지 않았다(지난 발언의 "이번 주"는 그때의 주).
+     * 실패 사례 없이 사용자가 말한 조건을 버리는 규칙이라 이제 받아들인다 — 날짜는 resolvePeriod가 이번 턴 기준으로 정한다.
      *
      * @param scope 결과 항목의 적용 범위(UPDATE에서 범위를 말하지 않았으면 기존 항목의 범위)
      */
     static UserBasis admissibleBasis(PlanBriefOp op, String scope, Long userMessageId, List<UserUtterance> utterances) {
-        UserBasis basis = verifyQuote(op.quote(), utterances);
-        if (basis != null && PlanBriefItem.SCOPE_PERIOD.equals(scope) && !datesGiven(op)
-                && !Objects.equals(basis.messageId(), userMessageId)) {
-            return null;
-        }
-        return basis;
+        return verifyQuote(op.quote(), utterances);
     }
 
     /**
@@ -902,12 +924,6 @@ public class PlanBriefService {
     }
 
     private static final String VERBATIM_IGNORED = "[\\s,!?;'\"“”‘’()\\[\\]{}<>·…。、]+";
-
-    private static boolean datesGiven(PlanBriefOp op) {
-        LocalDate start = parseDate(op.periodStart());
-        LocalDate end = parseDate(op.periodEnd());
-        return start != null && end != null && !end.isBefore(start);
-    }
 
     /** 구절이 든 문장. 문장 끝(. ! ? 。 줄바꿈)으로 자른다. 상한보다 길면 null(근거로 쓰지 않는다). */
     static String sentenceAround(String text, int at, int length) {

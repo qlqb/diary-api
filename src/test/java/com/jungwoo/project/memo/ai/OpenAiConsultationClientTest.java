@@ -212,15 +212,16 @@ class OpenAiConsultationClientTest {
 
     /*
      * 대화 경로 항목도 60분에 몰렸다. 여기에는 5~120이라는 범위 말고는 시간에 대한 말이 없었다.
-     * 전용 계획 경로와 같은 조각(PlanItemPromptRules.DURATION_PHRASES)을 싣는다. 대화 경로에서
-     * "채워야 할 양"으로 읽힐 수 있는 것은 [남는 시간(추정)]이라 그것도 예산이라고 못 박는다.
+     * 전용 계획 경로와 같은 조각(PlanItemPromptRules.DURATION_PHRASES)을 싣는다.
+     * (2026-11-28) 예전에는 "[남는 시간(추정)]도 예산이지 채워야 할 양이 아니다"를 못 박았다. 강도별로 분량을 채우는
+     * 계획(fb4bedf)과 반대라 지웠다 — 이제 그 문구가 없어야 하고, 분량은 항목을 더해 채운다.
      */
     @Test
-    void systemPrompt_givesTaskSizedDurations_andTreatsRemainingTimeAsABudget() {
+    void systemPrompt_givesTaskSizedDurations_andFillsByAddingItems() {
         String prompt = OpenAiConsultationClient.SYSTEM_PROMPT;
 
         PlanItemPromptRules.assertCarriesDurationRules(prompt);
-        assertThat(prompt).contains("[남는 시간(추정)]도 예산이지 채워야 할 양이 아니다");
+        assertThat(prompt).doesNotContain("채워야 할 양이 아니다").doesNotContain("소진할 할당량이 아니라");
         // 서버 검증 범위 안내는 그대로다.
         assertThat(prompt).contains("\"expectedMinutes\": 5에서 120 사이의 양의 정수");
     }

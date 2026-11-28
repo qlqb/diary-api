@@ -41,8 +41,12 @@ class StudyTimePlacementRulesTest {
         return edit;
     }
 
+    /*
+     * (2026-11-28) 예전에는 말한 범위 밖(OUTSIDE_STUDY_TIME)·식사 시간(IN_EXCLUSION)도 확정 거절 사유였다. 확정 직전 시각은
+     * 사용자가 직접 옮긴 값일 수 있어(최신 의사) 이제 둘 다 거절하지 않는다. 항목끼리 겹침만 남는다(데이터 보호).
+     */
     @Test
-    void 확정_항목이_말한_범위_밖이거나_식사_시간이거나_서로_겹치면_거절_사유가_남는다() {
+    void 확정_항목끼리_겹칠_때만_거절_사유가_남고_말한_범위_밖이나_식사_시간은_거절하지_않는다() {
         StudyTimeCondition c = new StudyTimeCondition(StudyTimeCondition.ADOPTED,
                 List.of(new StudyTimeCondition.Range(DAY, LocalTime.of(14, 0), LocalTime.of(20, 0), false, null)),
                 List.of(new StudyTimeCondition.Range(DAY, LocalTime.of(18, 0), LocalTime.of(19, 0), false, "저녁")),
@@ -56,8 +60,7 @@ class StudyTimePlacementRulesTest {
         ), c, DAY, DAY);
 
         assertThat(v).extracting(m -> m.get("proposalItemId") + ":" + m.get("reason"))
-                .contains("2:OUTSIDE_STUDY_TIME", "3:IN_EXCLUSION", "1:ITEM_OVERLAP")
-                .doesNotContain("1:OUTSIDE_STUDY_TIME");
+                .containsExactly("1:ITEM_OVERLAP");
     }
 
     @Test

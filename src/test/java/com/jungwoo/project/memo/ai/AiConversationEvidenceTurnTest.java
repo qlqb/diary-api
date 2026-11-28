@@ -372,7 +372,9 @@ class AiConversationEvidenceTurnTest {
 
     @Test
     void 추가_읽기를_실을_입력_여유가_없으면_두_번째_호출을_하지_않고_그렇게_말한다() {
-        ReflectionTestUtils.setField(service, "maxInputTokens", 900); // 3,600자: 대화 기록 최소 몫을 빼면 추가 읽기 자리가 없다
+        // (2026-11-28) 추가 읽기 최소 몫을 800자에서 300자로 낮춰 900토큰(3,600자)이면 이제 읽는다. 700토큰(2,800자)으로 낮춰
+        // 대화 기록 최소 몫(3,000자)도 못 채우는 경우를 본다.
+        ReflectionTestUtils.setField(service, "maxInputTokens", 700);
         EvidenceLedger ledger = mock(EvidenceLedger.class);
         when(evidenceService.gather(any())).thenReturn(new ConsultEvidenceService.Gathered("[자료 확인 결과]\n", ledger, true));
         when(ledger.toView(any(), any())).thenReturn(new ConsultView.Evidence("원문 0곳", List.of(), List.of(), 1));

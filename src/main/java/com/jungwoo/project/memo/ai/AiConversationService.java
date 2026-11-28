@@ -160,8 +160,8 @@ public class AiConversationService {
             CREATE_PROPOSAL
 
             사용자가 화면의 계획 초안 생성 버튼을 눌렀다. 지금까지의 대화 내용을 근거로
-            답하고, 맥락에 없는 목표나 제약은 지어내지 마라. reply는 1~2문장으로 짧게 쓰고,
-            proposalItems에 넣을 내용을 reply에서 다시 설명하지 마라. 이미 확정된 기존 계획
+            답하고, 맥락에 없는 목표나 제약은 지어내지 마라. proposalItems에 넣을 내용을 reply에서
+            다시 설명하지 마라. 이미 확정된 기존 계획
             전체나 실행 조각 목록을 다시 나열하지 말고, 이번에 새로 만드는 후보만 출력해라.
 
             허용 decision:
@@ -713,17 +713,22 @@ public class AiConversationService {
     }
 
     /**
-     * 도구 단계가 변경을 올린 턴: 일정·루틴 draft를 일정 후보로 승격하지 않는다(같은 요청이 묶음과 후보로 두 번 생기지 않게).
-     * 그 draft는 묶음이 맡았으므로 닫고(CANCELLED), 서버 고정 문구("후보를 만들었어요")도 쓰지 않는다 — 답은 묶음을 아는 모델 답이다.
-     * 기간 계획 OFFER와 질문은 그대로 둔다.
+     * 도구 단계가 변경을 올린 턴: 변경 묶음과 겹치는 일정·루틴 draft만 일정 후보로 승격하지 않는다(같은 요청이 묶음과 후보로 두 번
+     * 생기지 않게). 그 draft는 묶음이 맡았으므로 닫는다(CANCELLED). 하나라도 닫으면 서버 고정 문구("후보를 만들었어요")도 쓰지
+     * 않는다 — 답은 묶음을 아는 모델 답이다. 기간 계획 OFFER와 질문은 그대로 둔다.
+     *
+     * <p>(2026-11-28) 예전에는 도구 단계가 변경을 하나라도 올리면 일정·루틴 draft 승격을 전부 취소했다. 묶음과 상관없는 요청
+     * (예: 묶음은 실행 옮기기, draft는 새 반복 알바)까지 사라졌다. 이제 겹칠 때만 뺀다 — 반복 일정 draft는 묶음에 반복 일정
+     * 만들기가 있을 때, 1회 일정 draft는 묶음에 같은 날(날짜를 모르면 아무 날) 무언가를 만드는 변경이 있을 때.
      */
-    static DraftTurnResolver.Outcome withoutSchedulePromotion(DraftTurnResolver.Outcome outcome) {
+    static DraftTurnResolver.Outcome withoutSchedulePromotion(DraftTurnResolver.Outcome outcome,
+                                                              List<com.jungwoo.project.memo.ai.change.ChangeOp> staged) {
         if (outcome.action() != DraftTurnResolver.Action.PROPOSE) {
             return outcome;
         }
         List<DraftState> keep = new ArrayList<>();
         for (DraftState draft : outcome.proposeDrafts()) {
-            if (draft.getType() == DraftType.CREATE_PERIOD_PLAN) {
+            if (draft.getType() == DraftType.CREATE_PERIOD_PLAN || !overlapsBundle(draft, staged)) {
                 keep.add(draft);
             } else {
                 draft.setStatus(com.jungwoo.project.memo.ai.draft.DraftStatus.CANCELLED);
@@ -733,7 +738,7 @@ public class AiConversationService {
             return outcome;
         }
         List<String> notes = new ArrayList<>(outcome.notes());
-        notes.add("도구 단계가 변경을 올려 일정 후보 승격 " + (outcome.proposeDrafts().size() - keep.size()) + "건 생략(묶음이 맡음)");
+        notes.add("도구 단계 변경과 겹쳐 일정 후보 승격 " + (outcome.proposeDrafts().size() - keep.size()) + "건 생략(묶음이 맡음)");
         if (keep.isEmpty()) {
             return new DraftTurnResolver.Outcome(outcome.drafts(), outcome.effectiveTargets(), DraftTurnResolver.Action.CHAT,
                     outcome.userTriggered(), List.of(), null, null, List.of(), outcome.factsByDraft(), notes);
@@ -742,8 +747,94 @@ public class AiConversationService {
                 outcome.userTriggered(), keep, outcome.askDraft(), null, outcome.quickReplies(), outcome.factsByDraft(), notes);
     }
 
-    /** 턴당 모델 호출 상한(도구 단계 + 답변 + 추가 읽기 합). 기억 보조 추출 호출은 따로 기록한다. */
-    static final int MAX_MODEL_CALLS_PER_TURN = 6;
+    /** 일정·루틴 draft가 이번 턴의 변경 묶음과 같은 요청으로 보이는가(withoutSchedulePromotion). */
+    static boolean overlapsBundle(DraftState draft, List<com.jungwoo.project.memo.ai.change.ChangeOp> staged) {
+        if (staged == null || staged.isEmpty()) {
+            return false;
+        }
+        if (draft.getType() == DraftType.CREATE_ROUTINE) {
+            return staged.stream().anyMatch(op -> op.type().startsWith("ROUTINE_CREATE"));
+        }
+        com.jungwoo.project.memo.ai.draft.DraftField dateField =
+                draft.getFields().get(com.jungwoo.project.memo.ai.draft.DraftSlotRegistry.DATE);
+        LocalDate date = dateField == null || dateField.isNull() ? null : dateField.asLocalDate();
+        for (com.jungwoo.project.memo.ai.change.ChangeOp op : staged) {
+            if (!op.type().endsWith("_CREATE")) {
+                continue;
+            }
+            if (date == null || op.affectedDates().contains(date)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 모델 일정 후보 가운데 이번 턴의 draft나 변경 묶음과 같은 요청으로 보이는 것을 뺀다(2026-11-28).
+     * 반복 후보는 반복 일정 draft·반복 일정 만들기 변경과, 1회 후보는 같은 날의 1회 일정 draft·만들기 변경과 겹친다고 본다.
+     * 날짜를 읽을 수 없으면 같은 종류가 있을 때 겹친다고 본다.
+     */
+    static List<ScheduleSuggestion> withoutDuplicateSuggestions(List<ScheduleSuggestion> suggestions,
+                                                                List<DraftState> drafts,
+                                                                List<com.jungwoo.project.memo.ai.change.ChangeOp> staged) {
+        List<ScheduleSuggestion> kept = new ArrayList<>();
+        for (ScheduleSuggestion suggestion : suggestions) {
+            if (suggestion == null) {
+                continue;
+            }
+            boolean routine = suggestion.kind() == com.jungwoo.project.memo.ai.domain.ScheduleSuggestionKind.ROUTINE;
+            boolean duplicate;
+            if (routine) {
+                duplicate = drafts.stream().anyMatch(d -> d.getType() == DraftType.CREATE_ROUTINE)
+                        || staged.stream().anyMatch(op -> op.type().startsWith("ROUTINE_CREATE"));
+            } else {
+                LocalDate date = suggestionDate(suggestion);
+                duplicate = false;
+                for (DraftState d : drafts) {
+                    if (d.getType() != DraftType.CREATE_SCHEDULE) {
+                        continue;
+                    }
+                    com.jungwoo.project.memo.ai.draft.DraftField f =
+                            d.getFields().get(com.jungwoo.project.memo.ai.draft.DraftSlotRegistry.DATE);
+                    LocalDate draftDate = f == null || f.isNull() ? null : f.asLocalDate();
+                    if (date == null || draftDate == null || date.equals(draftDate)) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (!duplicate) {
+                    duplicate = staged.stream().anyMatch(op -> op.type().endsWith("_CREATE")
+                            && (date == null || op.affectedDates().contains(date)));
+                }
+            }
+            if (!duplicate) {
+                kept.add(suggestion);
+            }
+        }
+        return kept;
+    }
+
+    private static LocalDate suggestionDate(ScheduleSuggestion suggestion) {
+        if (suggestion.payload() == null || !suggestion.payload().hasNonNull("startAt")) {
+            return null;
+        }
+        String raw = suggestion.payload().get("startAt").asText();
+        try {
+            return java.time.LocalDateTime.parse(raw.trim()).toLocalDate();
+        } catch (Exception e) {
+            try {
+                return LocalDate.parse(raw.trim().length() >= 10 ? raw.trim().substring(0, 10) : raw.trim());
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+    }
+
+    /**
+     * 턴당 모델 호출 상한(도구 단계 + 답변 + 추가 읽기 합). 기억 보조 추출 호출은 따로 기록한다.
+     * (2026-11-28) 예전에는 6회였다. 도구 단계 상한(8회)을 올리면서 답변·추가 읽기 몫이 남게 8회로 올렸다.
+     */
+    static final int MAX_MODEL_CALLS_PER_TURN = 8;
 
     /** 답변 호출(1회)을 뺀 남은 모델 호출 수. 도구 단계를 쓴 만큼 추가 읽기가 줄어든다. */
     private static int modelCallsLeft(TurnRun run) {
@@ -830,11 +921,17 @@ public class AiConversationService {
                 shownState);
     }
 
-    /** 추가 읽기를 하려면 남아 있어야 하는 시간. 이보다 적으면 읽지 않고 그 사실을 답변과 출처에 남긴다. */
-    static final int MIN_READ_MORE_SECONDS = 20;
+    /**
+     * 추가 읽기를 하려면 남아 있어야 하는 시간. 이보다 적으면 읽지 않고 그 사실을 답변과 출처에 남긴다.
+     * (2026-11-28) 예전에는 20초였다. 거절 사례가 근거 없이 잦아 10초로 낮췄다.
+     */
+    static final int MIN_READ_MORE_SECONDS = 10;
 
-    /** 추가 읽기에 쓸 수 있는 글자가 이보다 적으면 두 번째 호출을 하지 않는다(읽지 못한 범위로 남긴다). */
-    static final int MIN_READ_MORE_CHARS = 800;
+    /**
+     * 추가 읽기에 쓸 수 있는 글자가 이보다 적으면 두 번째 호출을 하지 않는다(읽지 못한 범위로 남긴다).
+     * (2026-11-28) 예전에는 800자였다. 짧은 조각이라도 읽는 편이 낫다고 보고 300자로 낮췄다.
+     */
+    static final int MIN_READ_MORE_CHARS = 300;
 
     /**
      * 추가 읽기 블록(머리말·원문·거절 목록) 전체에 쓸 수 있는 글자. 첫 호출의 대화 기록 몫에서 최소 몫과 지시문을 뺀 것이다.
@@ -1604,12 +1701,8 @@ public class AiConversationService {
          */
         DraftTurnResolver.Outcome draftOutcome = null;
         DraftFacts facts = null;
-        boolean allowPeriodPlanQuestions = true;
         if (requestedAction == RequestedAction.AUTO && draftContext != null) {
             List<DraftState> open = draftContext.openDrafts();
-            // 기존 "OFFER에 기간·강도 없으면 고정 문구 재질문"은 CREATE_PERIOD_PLAN draft가 있을 때만.
-            allowPeriodPlanQuestions = open.isEmpty()
-                    || open.stream().anyMatch(d -> d.getType() == DraftType.CREATE_PERIOD_PLAN);
             if (!open.isEmpty() || hasDraftSignals(structured)) {
                 DraftFactsService.TurnFacts turnFacts = draftContext.turnFacts();
                 if (turnFacts == null) {
@@ -1637,13 +1730,13 @@ public class AiConversationService {
         }
 
         if (toolStaged && draftOutcome != null) {
-            draftOutcome = withoutSchedulePromotion(draftOutcome);
+            draftOutcome = withoutSchedulePromotion(draftOutcome,
+                    toolTurn.staged().stream().map(com.jungwoo.project.memo.ai.turn.TurnWorkspace.Staged::op).toList());
         }
         boolean draftDecides = draftOutcome != null && draftOutcome.action() != DraftTurnResolver.Action.CHAT;
         ResolvedTurn resolved = draftDecides
                 ? resolveDraftTurn(conversation, draftOutcome, structured, result.reply(), todayDate)
-                : resolveTurn(conversation.getUserId(), request, structured, result.reply(), todayDate,
-                        allowPeriodPlanQuestions);
+                : resolveTurn(conversation.getUserId(), request, structured, result.reply(), todayDate);
 
         /*
          * 일정 후보는 ResolvedTurn을 거치지 않고 구조화 출력에서 바로 꺼낸다. decision과
@@ -1654,19 +1747,29 @@ public class AiConversationService {
          * 정상 흐름이기 때문이다 — 그 시간은 이번 계산에서 UnavailableWindowSpec으로 피하고,
          * 약속 자체는 사용자가 카드에서 승인해야 저장된다.
          *
-         * 단 draft가 이번 턴을 결정했으면 모델의 후보는 버린다 — 같은 요청을 draft 승격과 모델
-         * 후보로 두 번 만들지 않는다(원칙 30).
+         * 같은 요청을 draft 승격(또는 도구 단계의 변경 묶음)과 모델 후보로 두 번 만들지 않는다(원칙 30).
+         * (2026-11-28) 예전에는 draft가 턴을 결정했거나 도구 단계가 변경을 올렸으면 모델 후보를 전부 버렸다. 그 바람에 다른
+         * 날짜·다른 종류의 후보까지 사라졌다. 이제 draft(종류·날짜)나 묶음의 만들기 변경과 겹치는 후보만 뺀다.
          */
-        List<ScheduleSuggestion> scheduleSuggestions =
-                !draftDecides && structured != null && structured.scheduleSuggestions() != null
-                        ? structured.scheduleSuggestions() : List.of();
-        if (draftDecides && structured.scheduleSuggestions() != null && !structured.scheduleSuggestions().isEmpty()) {
-            log.info("draft 턴이라 모델 scheduleSuggestions {}건 폐기", structured.scheduleSuggestions().size());
-        }
-        if (toolStaged && !scheduleSuggestions.isEmpty()) {
-            // 도구 단계가 있었던 턴의 변경은 변경 묶음이 전부다 — 같은 요청을 일정 후보로 또 만들지 않는다.
-            log.info("도구 단계 턴이라 모델 scheduleSuggestions {}건 폐기", scheduleSuggestions.size());
-            scheduleSuggestions = List.of();
+        List<ScheduleSuggestion> scheduleSuggestions = structured != null && structured.scheduleSuggestions() != null
+                ? structured.scheduleSuggestions() : List.of();
+        if (!scheduleSuggestions.isEmpty() && (draftDecides || toolStaged)) {
+            List<DraftState> deciding = new ArrayList<>();
+            if (draftDecides) {
+                deciding.addAll(draftOutcome.proposeDrafts());
+                if (draftOutcome.askDraft() != null) {
+                    deciding.add(draftOutcome.askDraft());
+                }
+            }
+            List<com.jungwoo.project.memo.ai.change.ChangeOp> stagedOps = toolStaged
+                    ? toolTurn.staged().stream().map(com.jungwoo.project.memo.ai.turn.TurnWorkspace.Staged::op).toList()
+                    : List.of();
+            List<ScheduleSuggestion> kept = withoutDuplicateSuggestions(scheduleSuggestions, deciding, stagedOps);
+            if (kept.size() < scheduleSuggestions.size()) {
+                log.info("draft·변경 묶음과 겹치는 모델 scheduleSuggestions {}건 폐기(남김 {}건)",
+                        scheduleSuggestions.size() - kept.size(), kept.size());
+            }
+            scheduleSuggestions = kept;
         }
         /*
          * 계획 합의 변경은 AUTO 턴에서만 받는다. 버튼 턴(CREATE_PROPOSAL)은 이미 확정된 요청이다.
@@ -1989,7 +2092,7 @@ public class AiConversationService {
 
     private ResolvedTurn resolveTurn(
             Long userId, AiMessageRequest request, AiTurnStructured structured, String originalReply,
-            LocalDate todayDate, boolean allowPeriodPlanQuestions
+            LocalDate todayDate
     ) {
         RequestedAction requestedAction = request.getRequestedAction();
         if (structured == null || structured.decision() == null) {
@@ -2011,8 +2114,7 @@ public class AiConversationService {
         if (requestedAction == RequestedAction.AUTO && structured.decision() == AiModelDecision.PROPOSAL_READY) {
             log.warn("AI 응답 강등: AUTO 요청인데 decision=PROPOSAL_READY - OFFER로 대체 "
                     + "(계획 초안 생성 권한은 CREATE_PROPOSAL/CREATE_PERIOD_PLAN 요청에만 있음)");
-            return resolveOffer(userId, structured, AUTO_OFFER_REPLY, todayDate, contextChanges,
-                    allowPeriodPlanQuestions);
+            return resolveOffer(userId, structured, AUTO_OFFER_REPLY, todayDate, contextChanges);
         }
 
         validateDecisionContract(structured);
@@ -2020,13 +2122,12 @@ public class AiConversationService {
         return requestedAction == RequestedAction.CREATE_PROPOSAL
                 ? resolveCreateProposalTurn(structured, originalReply,
                         request.getPeriodStartDate(), request.getPeriodEndDate(), contextChanges)
-                : resolveAutoTurn(userId, structured, originalReply, todayDate, contextChanges,
-                        allowPeriodPlanQuestions);
+                : resolveAutoTurn(userId, structured, originalReply, todayDate, contextChanges);
     }
 
     private ResolvedTurn resolveAutoTurn(
             Long userId, AiTurnStructured structured, String originalReply, LocalDate todayDate,
-            List<ContextChangeSuggestion> contextChanges, boolean allowPeriodPlanQuestions
+            List<ContextChangeSuggestion> contextChanges
     ) {
         if (structured.decision() == AiModelDecision.CHAT) {
             return ResolvedTurn.withoutProposal(AiResponseType.CHAT, originalReply, todayDate, null, contextChanges);
@@ -2037,7 +2138,7 @@ public class AiConversationService {
                     contextChanges, quickRepliesFor(structured));
         }
         if (structured.proposalPurpose() == ProposalPurpose.PERIOD_PLAN) {
-            return resolveOffer(userId, structured, originalReply, todayDate, contextChanges, allowPeriodPlanQuestions);
+            return resolveOffer(userId, structured, originalReply, todayDate, contextChanges);
         }
         // decision == OFFER_PROPOSAL (PROPOSAL_READY는 resolveTurn에서 이미 처리됐다).
         //
@@ -2151,7 +2252,7 @@ public class AiConversationService {
      */
     private ResolvedTurn resolveOffer(
             Long userId, AiTurnStructured structured, String reply, LocalDate todayDate,
-            List<ContextChangeSuggestion> contextChanges, boolean allowPeriodPlanQuestions
+            List<ContextChangeSuggestion> contextChanges
     ) {
         String offerReply = hasText(reply) ? reply : AUTO_OFFER_REPLY;
         if (structured.proposalPurpose() != ProposalPurpose.PERIOD_PLAN) {
@@ -2176,14 +2277,10 @@ public class AiConversationService {
         boolean periodValid = start != null && end != null && !end.isBefore(start) && !end.isBefore(todayDate)
                 && ChronoUnit.DAYS.between(start, end) + 1 <= PeriodPlanDraftGenerator.MAX_PLAN_DAYS;
         /*
-         * 기간·강도 되묻기는 기간 계획 draft가 있을 때(또는 draft가 하나도 없을 때)만 한다. 루틴/1회성
-         * draft가 열려 있는 대화에서 모델이 PERIOD_PLAN OFFER를 내면 그것은 잘못 들어간 경로라,
-         * 강도를 물어 사용자를 다시 기간 계획으로 끌고 가지 않고 일반 답변으로 둔다.
+         * (2026-11-28) 예전에는 루틴/1회성 draft가 열려 있는 대화에서 기간 계획 OFFER가 오면 "잘못 들어간 경로"로 보고 일반
+         * 답변(CHAT)으로 격하했다. 실패 사례 없는 예방 규칙이라, 이제 열린 draft의 종류와 무관하게 OFFER를 그대로 낸다
+         * (기간이 없거나 틀리면 아래처럼 기간만 묻는다).
          */
-        if (!allowPeriodPlanQuestions && !periodValid) {
-            log.info("기간 계획 OFFER 되묻기 생략: 열려 있는 draft가 CREATE_PERIOD_PLAN이 아님");
-            return ResolvedTurn.withoutProposal(AiResponseType.CHAT, offerReply, todayDate, null, contextChanges);
-        }
         if (!periodValid) {
             log.warn("기간 계획 OFFER인데 기간이 없거나 틀림({}~{}) — 기간을 되묻는다", start, end);
             return ResolvedTurn.withoutProposal(AiResponseType.CHAT, PERIOD_QUESTION, todayDate, null, contextChanges);

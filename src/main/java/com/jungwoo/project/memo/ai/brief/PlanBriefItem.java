@@ -283,6 +283,14 @@ public record PlanBriefItem(
                 flowProposalId, quote, basisMessageId, basisSentence, timeCondition);
     }
 
+    /** (2026-11-28) 거절을 푼다. 사용자가 거절했던 항목을 자기 말로 다시 원할 때 쓴다(수정 시각은 뒤따르는 변경이 정한다). */
+    public PlanBriefItem revived() {
+        return new PlanBriefItem(id, kind, text, speaker, accepted, false, removed, scope, sourceMessageId,
+                acceptedByMessageId, supersedes, topicId, courseId, executionItemId, revision, history, updatedAt, periodStart,
+                periodEnd, saidOn, flowProposalId, quote, basisMessageId, basisSentence, timeCondition)
+                .withMarks(offers, implicitApprovals);
+    }
+
     public PlanBriefItem withRemoved(LocalDateTime at) {
         return new PlanBriefItem(id, kind, text, speaker, accepted, rejected, true, scope, sourceMessageId,
                 acceptedByMessageId, supersedes, topicId, courseId, executionItemId, revision, history, at, periodStart,

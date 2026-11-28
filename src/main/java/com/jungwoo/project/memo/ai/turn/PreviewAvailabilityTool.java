@@ -28,6 +28,9 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class PreviewAvailabilityTool implements ConsultTool {
 
+    static final int MAX_DAYS = 31;
+    static final int MAX_LINES = 60;
+
     private final AvailabilityEstimateService availability;
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
 
@@ -58,8 +61,9 @@ public class PreviewAvailabilityTool implements ConsultTool {
     public String call(TurnWorkspace ws, JsonNode args) {
         LocalDate from = ToolArgs.date(args, "from");
         LocalDate to = ToolArgs.date(args, "to");
-        if (to.isBefore(from) || to.isAfter(from.plusDays(13))) {
-            throw new IllegalArgumentException("기간은 시작 이후 14일 안이어야 한다");
+        // (2026-11-28) 예전에는 14일까지만 계산했다. 기간 계획 상한(31일)과 맞춰 31일까지 본다. 목록도 30줄에서 60줄로 늘렸다.
+        if (to.isBefore(from) || to.isAfter(from.plusDays(MAX_DAYS - 1))) {
+            throw new IllegalArgumentException("기간은 시작 이후 " + MAX_DAYS + "일 안이어야 한다");
         }
         boolean withChanges = args.path("withChanges").asBoolean(false);
         Scenario scenario = ws.scenario(withChanges);
@@ -80,8 +84,8 @@ public class PreviewAvailabilityTool implements ConsultTool {
         out.put("result", "OK");
         out.put("state", withChanges ? "가정(제안 반영, 적용 전)" : "원본");
         out.put("freeMinutes", free);
-        out.put("windows", windows.size() > 30 ? windows.subList(0, 30) : windows);
-        out.put("busy", busy.size() > 30 ? busy.subList(0, 30) : busy);
+        out.put("windows", windows.size() > MAX_LINES ? windows.subList(0, MAX_LINES) : windows);
+        out.put("busy", busy.size() > MAX_LINES ? busy.subList(0, MAX_LINES) : busy);
         if (ws.condition() != null) {
             int days = (int) java.time.temporal.ChronoUnit.DAYS.between(from, to) + 1;
             StudyTimeBudget b = StudyTimeBudget.compute(ws.condition(), study, r.windows(), r.busyWindows(), days,
