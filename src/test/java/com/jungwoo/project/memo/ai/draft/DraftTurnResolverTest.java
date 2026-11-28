@@ -305,4 +305,154 @@ class DraftTurnResolverTest {
         assertThat(plan.getConversationId()).isEqualTo(CONVERSATION_ID);
         assertThat(plan.getFields().get(DraftSlotRegistry.START_DATE).asLocalDate()).isEqualTo(TODAY);
     }
+
+    // ---- 강도(2026-11-29): 상담 AI가 추정하고, 확신이 낮을 때만 한 번 묻는다 ----
+
+    private static DraftState planWithIntensity(String value, FieldSource source, String reason, boolean lowConfidence) {
+        DraftState plan = openPeriodPlan(40, T0);
+        plan.getFields().put(DraftSlotRegistry.INTENSITY, new DraftField(
+                com.fasterxml.jackson.databind.node.TextNode.valueOf(value), source, reason, lowConfidence));
+        return plan;
+    }
+
+    private static AiTurnStructured targetPlan40() {
+        return structured("{" + BASE + ",\"routing\":{\"targets\":[40],\"create\":[]},\"draftOps\":[],"
+                + "\"actionHint\":\"PROPOSE\",\"userTriggered\":false}");
+    }
+
+    /**
+     * (2026-11-29) 예전(11-28)에는 확인만 남은 draft를 전부 바로 제안했다. 이제 기간 계획의 강도가 확신 낮은 추정이면 제안하지 않고
+     * 한 번 묻는다 — 추정이 첫 버튼이고, 근거가 질문 앞에 붙는다.
+     */
+    @Test
+    void lowConfidenceInferredIntensity_asksOnce_withGuessFirst() {
+        DraftState plan = planWithIntensity("HIGH", FieldSource.INFERRED, "시험 대비라", true);
+
+        DraftTurnResolver.Outcome out = DraftTurnResolver.resolve(input(List.of(plan), targetPlan40(), "네.", false, facts()));
+
+        assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.ASK);
+        assertThat(out.proposeDrafts()).isEmpty();
+        assertThat(out.serverReply()).isEqualTo("시험 대비라 '많이'로 보려는데 어떻게 할까요?");
+        assertThat(out.quickReplies()).containsExactly("많이", "꽉 채우기", "적당히", "널널하게");
+        assertThat(DraftTurnResolver.intensityAsked(byRef(out, "40"))).isTrue();
+    }
+
+    /** 모델이 질문을 냈어도 강도 질문은 서버 문구다(버튼과 맞아야 한다). */
+    @Test
+    void lowConfidenceIntensity_ignoresModelQuestion() {
+        DraftState plan = planWithIntensity("LIGHT", FieldSource.INFERRED, null, true);
+
+        DraftTurnResolver.Outcome out = DraftTurnResolver.resolve(
+                input(List.of(plan), targetPlan40(), "얼마나 할래요?", false, facts()));
+
+        assertThat(out.serverReply()).isEqualTo("'널널하게'로 보려는데 어떻게 할까요?");
+        assertThat(out.quickReplies()).containsExactly("널널하게", "꽉 채우기", "많이", "적당히");
+    }
+
+    /** 한 번 물은 뒤에는 추정이 여전히 확신 낮음이어도 다시 묻지 않고 제안한다. 강도는 근거와 함께 한 줄로 밝힌다. */
+    @Test
+    void afterAskedOnce_proposesWithoutAskingAgain() {
+        DraftState plan = planWithIntensity("HIGH", FieldSource.INFERRED, "시험 대비라", true);
+        DraftTurnResolver.markIntensityAsked(plan);
+
+        DraftTurnResolver.Outcome out = DraftTurnResolver.resolve(input(List.of(plan), targetPlan40(), "음.", false, facts()));
+
+        assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.PROPOSE);
+        assertThat(out.periodPlanProposal()).isSameAs(byRef(out, "40"));
+        assertThat(out.serverReply()).contains(DraftTurnResolver.PERIOD_PLAN_OFFER_LINE)
+                .contains("시험 대비라 '많이'로 봤어요.")
+                .doesNotContain("어떻게 할까요?");
+    }
+
+    /** 확신 높은 추정은 묻지 않고 제안하고, 근거와 함께 한 줄로 밝힌다("시험 대비라 '꽉 채우기'로 봤어요."). */
+    @Test
+    void highConfidenceInferredIntensity_proposesAndSaysWhy() {
+        DraftState plan = planWithIntensity("FOCUSED", FieldSource.INFERRED, "시험 대비라", false);
+
+        DraftTurnResolver.Outcome out = DraftTurnResolver.resolve(input(List.of(plan), targetPlan40(), "네.", false, facts()));
+
+        assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.PROPOSE);
+        assertThat(out.serverReply()).contains("시험 대비라 '꽉 채우기'로 봤어요.");
+        assertThat(DraftTurnResolver.intensityAsked(byRef(out, "40"))).isFalse();
+    }
+
+    /** 사용자가 고른 강도(USER)는 묻지도, 따로 밝히지도 않는다. */
+    @Test
+    void userChosenIntensity_isNotAskedNorAnnounced() {
+        DraftState plan = planWithIntensity("HIGH", FieldSource.USER, null, false);
+
+        DraftTurnResolver.Outcome out = DraftTurnResolver.resolve(input(List.of(plan), targetPlan40(), "많이", false, facts()));
+
+        assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.PROPOSE);
+        assertThat(out.serverReply()).doesNotContain("봤어요").doesNotContain("어떻게 할까요?");
+    }
+
+    /** "바로 만들어"(userTriggered)면 확신이 낮아도 묻지 않는다. */
+    @Test
+    void userTriggered_skipsIntensityAsk() {
+        DraftState plan = planWithIntensity("NORMAL", FieldSource.INFERRED, null, true);
+        AiTurnStructured s = structured("{" + BASE + ",\"routing\":{\"targets\":[40],\"create\":[]},\"draftOps\":[],"
+                + "\"actionHint\":\"PROPOSE\",\"userTriggered\":true}");
+
+        DraftTurnResolver.Outcome out = DraftTurnResolver.resolve(input(List.of(plan), s, "그냥 만들어", false, facts()));
+
+        assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.PROPOSE);
+        assertThat(out.serverReply()).contains("강도는 '적당히'로 봤어요.");
+    }
+
+    /**
+     * 추정조차 없으면(강도 비어 있음) 네 단계를 기본 순서로 묻는다. (2026-11-29) 예전에는 꽉 채우기 / 적당히 / 널널하게 셋이었다.
+     */
+    @Test
+    void missingIntensity_asksWithDefaultOrder_thenFallsBackToDefaultInsteadOfAskingAgain() {
+        DraftState plan = openPeriodPlan(40, T0);
+        plan.getFields().remove(DraftSlotRegistry.INTENSITY);
+
+        DraftTurnResolver.Outcome first = DraftTurnResolver.resolve(input(List.of(plan), targetPlan40(), "계획 짜줘", false, facts()));
+
+        assertThat(first.action()).isEqualTo(DraftTurnResolver.Action.ASK);
+        assertThat(first.serverReply()).isEqualTo(
+                "이번 계획은 시간을 얼마나 채울까요? 꽉 채우기 / 많이 / 적당히 / 널널하게 중에 골라 주세요.");
+        assertThat(first.quickReplies()).containsExactly("꽉 채우기", "많이", "적당히", "널널하게");
+        DraftState asked = byRef(first, "40");
+        assertThat(DraftTurnResolver.intensityAsked(asked)).isTrue();
+
+        // 다음 턴에도 답이 없으면 다시 묻지 않고 기본 강도(적당히)로 채워 제안한다.
+        DraftTurnResolver.Outcome second = DraftTurnResolver.resolve(input(List.of(asked), targetPlan40(), "글쎄", false, facts()));
+
+        assertThat(second.action()).isEqualTo(DraftTurnResolver.Action.PROPOSE);
+        DraftField filled = byRef(second, "40").getFields().get(DraftSlotRegistry.INTENSITY);
+        assertThat(filled.asText()).isEqualTo("NORMAL");
+        assertThat(filled.source()).isEqualTo(FieldSource.DEFAULT);
+        assertThat(second.serverReply()).contains("강도는 답이 없어서 '적당히'로 잡았어요.");
+    }
+
+    /** 모델이 SET에 실은 근거(reason)는 draft 필드에 남는다 — 질문과 제안 문구가 그 근거를 쓴다. */
+    @Test
+    void setOp_keepsReason() {
+        DraftState plan = openPeriodPlan(40, T0);
+        plan.getFields().remove(DraftSlotRegistry.INTENSITY);
+        AiTurnStructured s = structured("{" + BASE + ",\"routing\":{\"targets\":[40],\"create\":[]},\"draftOps\":["
+                + "{\"draftId\":40,\"op\":\"SET\",\"field\":\"intensity\",\"value\":\"HIGH\",\"source\":\"INFERRED\","
+                + "\"confirmationRequired\":true,\"reason\":\"기말 대비라\"}],"
+                + "\"actionHint\":\"PROPOSE\",\"userTriggered\":false}");
+
+        DraftTurnResolver.Outcome out = DraftTurnResolver.resolve(input(List.of(plan), s, "음.", false, facts()));
+
+        assertThat(byRef(out, "40").getFields().get(DraftSlotRegistry.INTENSITY).reason()).isEqualTo("기말 대비라");
+        assertThat(out.serverReply()).isEqualTo("기말 대비라 '많이'로 보려는데 어떻게 할까요?");
+    }
+
+    /** 강도를 물었다는 표시는 모델이 SET할 수 없고, 같은 타입으로 RETYPE해도 남는다. */
+    @Test
+    void intensityAskedMarker_isServerOnly() {
+        assertThat(DraftSlotRegistry.allowedFields(DraftType.CREATE_PERIOD_PLAN))
+                .doesNotContain(DraftSlotRegistry.INTENSITY_ASKED);
+        DraftState plan = openPeriodPlan(40, T0);
+        DraftTurnResolver.markIntensityAsked(plan);
+        plan.retype(DraftType.CREATE_PERIOD_PLAN);
+        assertThat(DraftTurnResolver.intensityAsked(plan)).isTrue();
+        plan.retype(DraftType.CREATE_ROUTINE);
+        assertThat(plan.getFields()).doesNotContainKey(DraftSlotRegistry.INTENSITY_ASKED);
+    }
 }

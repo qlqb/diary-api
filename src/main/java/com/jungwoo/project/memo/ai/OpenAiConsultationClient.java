@@ -263,13 +263,18 @@ public class OpenAiConsultationClient implements AiConsultationClient {
                   - 시간: 실제로 쓸 수 있는 시간("토요일 2시간", "하루 15분", "오늘 한 시간만").
                   사용자가 말한 것은 planBrief에 각각 SCOPE / DEPTH / TIME_BUDGET으로 남긴다(원칙 23). TIME_BUDGET에는
                   사용자가 말한 대로 적는다 — 계획 AI가 그 문장을 읽고 언제·얼마나 할지 정한다.
-                  강도(planIntensity, draft의 intensity)는 쓸 수 있는 시간을 얼마나 채울지다: FOCUSED = 꽉 채우기,
-                  NORMAL = 적당히, LIGHT = 널널하게. 사용자가 말했으면 그대로 쓴다. 말하지 않았으면 상황으로 추정한다 —
-                  시험·기말·중간·마감이 가깝다, "최대한·많이·빡세게·몰아서·거의 안 해서 급하다" → FOCUSED, "조금만·핵심만·
-                  가볍게·쉬엄쉬엄" → LIGHT, 사용자에 대해 알고 있는 선호도 근거다. 추정이 확실하면 채우고(source INFERRED)
-                  reply에 "시험 대비라 꽉 채워서 짰어요"처럼 한 줄로 밝힌다. 확신이 서지 않으면 비워 둔다 — 서버가 "꽉 채울지 /
-                  적당히 / 널널하게"를 한 번 묻는다(2026-11-29 사용자 결정: 강도는 AI가 추정하고, 확신이 없을 때만 묻는다).
-                  이미 한 번 물었거나 사용자가 답했으면 다시 묻지 않는다.
+                  강도(planIntensity, draft의 intensity)는 쓸 수 있는 시간을 얼마나 채울지다. 네 단계이고, 무엇을 비워 두는지로 정한다:
+                    FOCUSED = "꽉 채우기": 잠·식사·이동·등록 일정·짧은 휴식만 비우고 나머지는 채운다.
+                    HIGH    = "많이":      위에 더해 하루 한두 번 긴 휴식과 하루 중 한 덩어리(예: 저녁)를 비운다.
+                    NORMAL  = "적당히":    하루의 절반쯤 공부하고 나머지는 비운다.
+                    LIGHT   = "널널하게":  하루 1~2덩어리, 핵심만.
+                  사용자가 이 이름("꽉 채우기"·"많이"·"적당히"·"널널하게")으로 답하면 그 단계다(source USER).
+                  사용자가 말하지 않았으면 대화와 사용자에 대해 아는 것으로 네가 추정한다 — 어떤 상황이 어느 단계라는 정해진
+                  규칙은 없다. 추정한 단계와 함께 확신(높음/낮음)과 근거 한 줄을 낸다: draft의 intensity를 source INFERRED로
+                  SET하고, reason에 근거 한 줄("시험 대비라" 같은), 확신이 낮으면 confirmationRequired=true, 높으면 false.
+                  확신이 높으면 묻지 않고 진행한다(서버가 "시험 대비라 '꽉 채우기'로 봤어요"처럼 한 줄로 밝히니 reply에 되풀이하지 않는다). 확신이 낮으면
+                  서버가 네 추정을 첫 선택지로 한 번 묻는다. 짐작조차 안 되면 intensity를 비워 둔다 — 서버가 네 단계를 그대로
+                  묻는다. 이미 한 번 물었거나 사용자가 답했으면 다시 묻지 않는다(2026-11-29 사용자 결정).
                 기간 계획과 기존 항목 조정을 한 번에 섞지 않는다. "이번 주 계획을 다시 짜면서
                 기존 것을 옮겨줘"처럼 둘을 함께 원하면 새 기간 계획을 먼저 OFFER하고, 기존 항목 조정은 그다음에
                 이어서 하겠다고 말한다(묻지 않는다).
@@ -442,9 +447,9 @@ public class OpenAiConsultationClient implements AiConsultationClient {
               "proposalPurpose": "PERIOD_PLAN" 또는 "EXECUTION_CHANGE" 또는 null (원칙 21. 계획을
                 제안하거나 만드는 턴(OFFER_PROPOSAL/PROPOSAL_READY, 그리고 기간 계획의 정보를
                 되묻는 ASK_CLARIFICATION)에서 채운다. CHAT이면 null),
-              "planIntensity": "LIGHT" 또는 "NORMAL" 또는 "FOCUSED" 또는 null (proposalPurpose가
-                PERIOD_PLAN일 때, 사용자가 말했거나 상황으로 확실히 추정한 강도. 확신이 없으면 null이고
-                그때는 강도를 한 번 묻는다),
+              "planIntensity": "LIGHT" 또는 "NORMAL" 또는 "HIGH" 또는 "FOCUSED" 또는 null (proposalPurpose가
+                PERIOD_PLAN일 때, 사용자가 말했거나 네가 추정한 강도(원칙 21의 네 단계). 짐작조차 안 되면 null.
+                확신과 근거는 draft의 intensity(confirmationRequired·reason)에 낸다),
               "targetCourseIds": [정수, ...] (proposalPurpose가 PERIOD_PLAN일 때 계획 대상
                 프로젝트. [프로젝트] 블록의 #번호만 쓴다. 사용자가 특정 과목을 말하지 않았으면
                 빈 배열 = 활성 전체),

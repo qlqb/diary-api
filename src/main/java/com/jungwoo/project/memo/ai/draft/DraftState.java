@@ -73,7 +73,8 @@ public class DraftState {
     /** RETYPE 뒤 새 타입에 없는 필드를 전부 지운다 — 모델이 CLEAR를 빠뜨려도 잔재가 남지 않게. */
     public void retype(DraftType newType) {
         this.type = newType;
-        fields.keySet().retainAll(DraftSlotRegistry.allowedFields(newType));
+        fields.keySet().removeIf(name -> !DraftSlotRegistry.allowedFields(newType).contains(name)
+                && !DraftSlotRegistry.serverOnlyFields(newType).contains(name));
     }
 
     public List<String> unconfirmedFields() {

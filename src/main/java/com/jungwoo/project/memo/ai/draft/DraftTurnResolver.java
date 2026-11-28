@@ -14,6 +14,7 @@ import com.jungwoo.project.memo.ai.dto.ScheduleSuggestion;
 import com.jungwoo.project.memo.ai.draft.resolver.UpcomingWorkShiftsResolver.WorkShift;
 import com.jungwoo.project.memo.commitment.domain.DerivedTravelRelation;
 import com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator;
+import com.jungwoo.project.memo.plan.domain.PlanIntensity;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -42,6 +43,8 @@ import java.util.Set;
  *    없으면 ASK(값이 아예 없는 대상 하나만 선택)
  *    대상도 생성도 없음 → CHAT
  *    같은 누락으로 3번 이상 물었으면 같은 질문을 되풀이하지 않고 진전이 없다는 것을 말한다
+ *    예외(2026-11-29): 기간 계획의 강도가 확신 낮은 추정(INFERRED + confirmationRequired)이고 아직 강도를 묻지 않았으면
+ *    제안하지 않고 한 번 묻는다(추정이 첫 선택지). 강도는 대화에서 한 번만 묻는다(intensityAsked 표시)
  * 6. PROPOSE면 모델 reply 폐기, 서버 요약 문구. ASK인데 모델 reply가 질문이 아니면 서버 고정 문구
  * </pre>
  */
@@ -56,6 +59,21 @@ public final class DraftTurnResolver {
     public static final List<String> ANCHOR_CONFIRM_QUICK_REPLIES = List.of("첫 수업 전만", "수업 전마다");
     public static final List<String> YES_NO_QUICK_REPLIES = List.of("네", "아니요");
     public static final String CANCEL_REPLY = "취소";
+    /**
+     * 강도 선택지의 기본 순서(추정이 없을 때): 꽉 채우기 → 많이 → 적당히 → 널널하게. 버튼 문구는 PlanIntensity.label과
+     * 같고, 상담 AI가 이 말을 강도로 읽는다(프롬프트에 이름→단계가 적혀 있다).
+     */
+    public static final List<String> INTENSITY_QUICK_REPLIES = List.of(PlanIntensity.FOCUSED.getLabel(),
+            PlanIntensity.HIGH.getLabel(), PlanIntensity.NORMAL.getLabel(), PlanIntensity.LIGHT.getLabel());
+    static final String INTENSITY_MISSING_QUESTION =
+            "이번 계획은 시간을 얼마나 채울까요? 꽉 채우기 / 많이 / 적당히 / 널널하게 중에 골라 주세요.";
+    /** 확신 낮은 추정을 한 번 묻는 문구. 근거가 있으면 앞에 붙는다: "시험 대비라 '많이'로 보려는데 어떻게 할까요?" */
+    static final String INTENSITY_GUESS_QUESTION = "'%s'로 보려는데 어떻게 할까요?";
+    /** 확신 높은 추정을 제안과 함께 밝히는 한 줄: "시험 대비라 '꽉 채우기'로 봤어요." */
+    static final String INTENSITY_INFERRED_LINE = "'%s'로 봤어요.";
+    static final String INTENSITY_DEFAULT_LINE = "강도는 답이 없어서 '%s'로 잡았어요.";
+    /** 근거 한 줄의 최대 길이. 질문 문장 앞에 붙으므로 짧게 자른다. */
+    private static final int MAX_REASON_CHARS = 60;
     /** 같은 누락으로 막혀 있을 때 질문 앞에 붙는다. 무엇 때문에 멈췄는지 먼저 말한다. */
     static final String STALLED_PREFIX = "%s은(는) %s을(를) 아직 받지 못해서 계속 못 만들고 있어요.";
     static final String STALLED_SUFFIX = " 지금 정하기 어려우면 \"취소\"라고 하시면 이 요청은 접어 둘게요.";
@@ -285,8 +303,12 @@ public final class DraftTurnResolver {
              * (대화 2181: "전 과목 역순 훑기의 시작일을 2026-11-28로 하면 될까요?" ×3). 제안 카드와 확정 버튼이 이미 승인
              * 단계이므로, 추정한 값은 "확인 없이 넣은 값"으로 표시만 하고 묻지 않는다. 값이 아예 없는 NEEDS_INPUT만 묻는다.
              */
+            /*
+             * (2026-11-29) 예외 하나: 기간 계획의 강도가 확신 낮은 추정이고 아직 강도를 묻지 않았으면 한 번 묻는다(추정이 첫
+             * 선택지). 사용자 결정: 강도는 AI가 추정하고, 확신이 없을 때만 한 번 묻는다. "바로 만들어"(userTriggered)면 묻지 않는다.
+             */
             boolean proposable = userTriggered ? draft.getMissingRequired().isEmpty()
-                    : readiness != DraftReadiness.NEEDS_INPUT;
+                    : readiness != DraftReadiness.NEEDS_INPUT && !needsIntensityGuessAsk(draft);
             if (proposable) {
                 ready.add(draft);
             } else {
@@ -313,6 +335,9 @@ public final class DraftTurnResolver {
                 next.setAskCount(next.getAskCount() + 1);
                 Question question = questionFor(next, userTriggered, factsByDraft.get(next),
                         stalled(next, previousMissing), in.objectMapper());
+                if (question.asksIntensity()) {
+                    markIntensityAsked(next);
+                }
                 reply.append(' ').append(question.text());
                 quick = question.quickReplies();
             }
@@ -331,6 +356,9 @@ public final class DraftTurnResolver {
         target.setAskCount(target.getAskCount() + 1);
         Question question = questionFor(target, userTriggered, factsByDraft.get(target), noProgress,
                 in.objectMapper());
+        if (question.asksIntensity()) {
+            markIntensityAsked(target);
+        }
         /*
          * 모델 질문을 그대로 두는 조건이 "물음표가 있는가" 하나였다. 그러면 서버가 판정한
          * 누락과 무관한 되물음("종료 직후가 맞나요?")이 그대로 나가고, 사용자가 이미 답한 것을
@@ -338,8 +366,9 @@ public final class DraftTurnResolver {
          * 모델 질문이 그 누락을 정말 묻고 있는지 확인할 방법이 없고, 확인하려고 LLM을 한 번 더
          * 부르지는 않는다.
          */
+        // 강도 질문은 선택지와 맞아야 하므로 늘 서버 문구다(모델 질문은 다른 순서·다른 이름일 수 있다).
         boolean keepModelReply = !userTriggered && isQuestion(in.modelReply())
-                && target.getMissingRequired().isEmpty() && !noProgress;
+                && target.getMissingRequired().isEmpty() && !noProgress && !question.asksIntensity();
         String reply = keepModelReply ? null : question.text();
         if (!keepModelReply && !userTriggered) {
             notes.add("모델 reply 대신 서버 문구 사용: #" + target.refId()
@@ -376,7 +405,8 @@ public final class DraftTurnResolver {
             return false;
         }
         boolean confirmationRequired = source == FieldSource.INFERRED && Boolean.TRUE.equals(op.confirmationRequired());
-        draft.getFields().put(field, new DraftField(value, source, null, confirmationRequired));
+        // (2026-11-29) 근거 한 줄을 저장한다 — 강도 추정의 근거를 확인 질문·제안 문구에 쓴다. 예전에는 null로 버렸다.
+        draft.getFields().put(field, new DraftField(value, source, shortReason(op.reason()), confirmationRequired));
         return true;
     }
 
@@ -413,7 +443,14 @@ public final class DraftTurnResolver {
                 }
             }
             case CREATE_PERIOD_PLAN -> {
-                // 기존 기간 계획 로직이 검증한다. 기본값을 채우지 않는다(강도는 묻는다).
+                /*
+                 * 기존 기간 계획 로직이 검증한다. 강도는 처음에는 채우지 않고 한 번 묻는다. (2026-11-29) 이미 한 번 물었는데도
+                 * 비어 있으면 다시 묻지 않고 기본 강도로 채운다 — 강도는 대화에서 한 번만 묻는다(사용자 결정).
+                 */
+                if (absent(f, DraftSlotRegistry.INTENSITY) && intensityAsked(draft)) {
+                    f.put(DraftSlotRegistry.INTENSITY, new DraftField(TextNode.valueOf(PlanIntensity.DEFAULT.name()),
+                            FieldSource.DEFAULT, DraftSlotRegistry.REASON_INTENSITY_DEFAULT_AFTER_ASK, false));
+                }
             }
         }
     }
@@ -558,7 +595,107 @@ public final class DraftTurnResolver {
                 .orElse(null);
     }
 
-    record Question(String text, List<String> quickReplies) {
+    /** @param asksIntensity 기간 계획의 강도를 묻는 질문인가. 그렇다면 intensityAsked 표시를 남긴다(한 번만 묻는다) */
+    record Question(String text, List<String> quickReplies, boolean asksIntensity) {
+        Question(String text, List<String> quickReplies) {
+            this(text, quickReplies, false);
+        }
+    }
+
+    // ---- 강도(2026-11-29) ----
+
+    /** 이 기간 계획에 강도를 이미 한 번 물었는가. */
+    static boolean intensityAsked(DraftState draft) {
+        DraftField marker = draft.getFields().get(DraftSlotRegistry.INTENSITY_ASKED);
+        return marker != null && Boolean.TRUE.equals(marker.asBoolean());
+    }
+
+    static void markIntensityAsked(DraftState draft) {
+        draft.getFields().put(DraftSlotRegistry.INTENSITY_ASKED, new DraftField(BooleanNode.TRUE, FieldSource.SYSTEM,
+                DraftSlotRegistry.REASON_INTENSITY_ASKED, false));
+    }
+
+    /**
+     * 강도를 확인하러 한 번 물어야 하는가: 기간 계획이고, 강도가 상담 AI의 추정(INFERRED)인데 확신이 낮고
+     * (confirmationRequired), 아직 강도를 묻지 않았다. 사용자가 말한 값(USER)은 묻지 않는다.
+     */
+    static boolean needsIntensityGuessAsk(DraftState draft) {
+        if (draft.getType() != DraftType.CREATE_PERIOD_PLAN || intensityAsked(draft)) {
+            return false;
+        }
+        DraftField intensity = draft.getFields().get(DraftSlotRegistry.INTENSITY);
+        return intensity != null && !intensity.isNull() && intensity.source() == FieldSource.INFERRED
+                && intensity.confirmationRequired();
+    }
+
+    /** 강도 값 → enum. 읽을 수 없으면 null(추정이 없는 것으로 본다). */
+    static PlanIntensity parseIntensity(DraftField field) {
+        if (field == null || field.isNull()) {
+            return null;
+        }
+        try {
+            return PlanIntensity.valueOf(field.asText().trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** 추정을 맨 앞에 두고 나머지는 기본 순서. 추정이 없으면 기본 순서 그대로. */
+    static List<String> intensityQuickReplies(PlanIntensity guess) {
+        if (guess == null) {
+            return INTENSITY_QUICK_REPLIES;
+        }
+        List<String> ordered = new ArrayList<>();
+        ordered.add(guess.getLabel());
+        for (String label : INTENSITY_QUICK_REPLIES) {
+            if (!label.equals(guess.getLabel())) {
+                ordered.add(label);
+            }
+        }
+        return List.copyOf(ordered);
+    }
+
+    /** 확신 낮은 추정을 한 번 묻는다: "시험 대비라 '많이'로 보려는데 어떻게 할까요?" + [많이][꽉 채우기][적당히][널널하게]. */
+    static Question intensityGuessQuestion(DraftState draft) {
+        DraftField field = draft.getFields().get(DraftSlotRegistry.INTENSITY);
+        PlanIntensity guess = parseIntensity(field);
+        if (guess == null) {
+            return new Question(INTENSITY_MISSING_QUESTION, INTENSITY_QUICK_REPLIES, true);
+        }
+        return new Question(withReason(field.reason(), INTENSITY_GUESS_QUESTION.formatted(guess.getLabel())),
+                intensityQuickReplies(guess), true);
+    }
+
+    /**
+     * 제안과 함께 강도를 어떻게 잡았는지 밝히는 한 줄. 사용자가 말한 강도(USER)는 밝히지 않는다. 추정이면 근거와 함께
+     * ("시험 대비라 '꽉 채우기'로 봤어요."), 한 번 물었는데 답이 없어 기본값으로 채웠으면 그렇다고 말한다.
+     */
+    static String intensityLine(DraftState draft) {
+        if (draft.getType() != DraftType.CREATE_PERIOD_PLAN) {
+            return null;
+        }
+        DraftField field = draft.getFields().get(DraftSlotRegistry.INTENSITY);
+        PlanIntensity intensity = parseIntensity(field);
+        if (intensity == null || field.source() == FieldSource.USER) {
+            return null;
+        }
+        if (field.source() == FieldSource.DEFAULT) {
+            return INTENSITY_DEFAULT_LINE.formatted(intensity.getLabel());
+        }
+        String line = INTENSITY_INFERRED_LINE.formatted(intensity.getLabel());
+        return field.reason() != null ? withReason(field.reason(), line) : "강도는 " + line;
+    }
+
+    private static String withReason(String reason, String sentence) {
+        return reason == null || reason.isBlank() ? sentence : reason.strip() + " " + sentence;
+    }
+
+    private static String shortReason(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return null;
+        }
+        String stripped = reason.strip();
+        return stripped.length() > MAX_REASON_CHARS ? stripped.substring(0, MAX_REASON_CHARS) : stripped;
     }
 
     static Question questionFor(DraftState draft, boolean userTriggered, DraftFacts facts, boolean stalled,
@@ -568,6 +705,8 @@ public final class DraftTurnResolver {
             String first = missing.get(0);
             String text = missingQuestion(draft, first, facts);
             List<String> quick = quickRepliesForMissing(first);
+            boolean asksIntensity = draft.getType() == DraftType.CREATE_PERIOD_PLAN
+                    && DraftSlotRegistry.INTENSITY.equals(first);
             if (stalled) {
                 /*
                  * 같은 것을 또 묻고 있다. 말만 바꿔 되풀이하는 것은 해결이 아니므로, 무엇 때문에
@@ -580,7 +719,10 @@ public final class DraftTurnResolver {
             } else if (userTriggered && DraftSlotRegistry.userCanAnswer(first)) {
                 text = USER_TRIGGERED_MISSING_TEMPLATE.formatted(draft.getLabel(), missingNoun(first)) + " " + text;
             }
-            return new Question(text, quick);
+            return new Question(text, quick, asksIntensity);
+        }
+        if (needsIntensityGuessAsk(draft)) {
+            return intensityGuessQuestion(draft);
         }
         Question existing = existingTravelQuestion(draft, facts, om);
         if (existing != null) {
@@ -644,16 +786,16 @@ public final class DraftTurnResolver {
                             + draft.getLabel() + "을(를) 붙일 수 없어요. 일정 화면에서 그 근무의 종료 시각을"
                             + " 채운 뒤 다시 말씀해 주시겠어요?";
             case DraftSlotRegistry.TITLE -> "이 일정을 뭐라고 부를까요?";
-            case DraftSlotRegistry.INTENSITY ->
-                    "이번 계획은 시간을 얼마나 채울까요? 꽉 채우기 / 적당히 / 널널하게 중에 골라 주세요.";
+            // (2026-11-29) 네 단계. 상담 AI가 짐작조차 못 했을 때만 여기로 온다(추정이 있으면 intensityGuessQuestion).
+            case DraftSlotRegistry.INTENSITY -> INTENSITY_MISSING_QUESTION;
             default -> draft.getLabel() + "의 " + fieldNoun(field) + "을(를) 알려주시겠어요?";
         };
     }
 
     private static List<String> quickRepliesForMissing(String field) {
         if (DraftSlotRegistry.INTENSITY.equals(field)) {
-            // (2026-11-29) 사용자 말로 바꿨다. 답은 상담 AI가 강도(FOCUSED/NORMAL/LIGHT)로 읽는다.
-            return List.of("꽉 채우기", "적당히", "널널하게");
+            // (2026-11-29) 사용자 말로 바꿨다. 답은 상담 AI가 강도(FOCUSED/HIGH/NORMAL/LIGHT)로 읽는다. 추정이 없으니 기본 순서.
+            return INTENSITY_QUICK_REPLIES;
         }
         if (DraftSlotRegistry.MISSING_WORK_LOOKUP.equals(field)) {
             return List.of("다시 시도", "취소");
@@ -805,6 +947,9 @@ public final class DraftTurnResolver {
                 conflicts.addAll(plan.conflicts());
             }
             for (String field : draft.unconfirmedFields()) {
+                if (draft.getType() == DraftType.CREATE_PERIOD_PLAN && DraftSlotRegistry.INTENSITY.equals(field)) {
+                    continue; // 강도는 아래 한 줄(intensityLine)로 따로 밝힌다
+                }
                 String noun = draft.getLabel() + "의 " + fieldNoun(field);
                 if (!assumedNouns.contains(noun)) {
                     assumedNouns.add(noun);
@@ -820,6 +965,13 @@ public final class DraftTurnResolver {
                 sb.append(' ');
             }
             sb.append(PERIOD_PLAN_OFFER_LINE);
+            // (2026-11-29) 상담 AI가 추정한 강도와 근거는 서버가 한 줄로 밝힌다 — 모델 답이 빠뜨려도 사용자가 알 수 있게.
+            for (DraftState draft : proposable) {
+                String line = intensityLine(draft);
+                if (line != null) {
+                    sb.append(' ').append(line);
+                }
+            }
         }
         /*
          * 조용히 건너뛰지 않는다. 사용자가 "모든 근무"라고 했는데 건수가 적으면 이유를 알아야

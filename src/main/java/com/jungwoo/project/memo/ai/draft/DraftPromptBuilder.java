@@ -95,10 +95,18 @@ public final class DraftPromptBuilder {
                          "AFTER_EACH_WORK_SHIFT" — 등록된 근무가 끝난 직후마다),
                   date("YYYY-MM-DD", anchor가 없을 때), startTime("HH:mm", anchor가 없을 때),
                   durationMinutes, dateRange({"from":"YYYY-MM-DD","to":"YYYY-MM-DD"}, anchor일 때 선택)
-                - CREATE_PERIOD_PLAN: startDate, endDate, intensity("LIGHT"|"NORMAL"|"FOCUSED")
-                  intensity는 시간을 얼마나 채울지다: "꽉 채우기"=FOCUSED, "적당히"=NORMAL, "널널하게"=LIGHT. 사용자가 말하지
-                  않았어도 시험·마감·"최대한" 같은 상황으로 확실히 추정되면 INFERRED로 채운다. 확신이 없으면 비워 둔다 —
-                  서버가 한 번 묻는다.
+                - CREATE_PERIOD_PLAN: startDate, endDate, intensity("LIGHT"|"NORMAL"|"HIGH"|"FOCUSED")
+                  intensity는 쓸 수 있는 시간을 얼마나 채울지다(무엇을 비워 두는지로 정한다):
+                    "꽉 채우기"=FOCUSED: 잠·식사·이동·등록 일정·짧은 휴식만 비운다.
+                    "많이"=HIGH: 위에 더해 하루 한두 번 긴 휴식과 하루 중 한 덩어리(예: 저녁)를 비운다.
+                    "적당히"=NORMAL: 하루의 절반쯤 공부하고 나머지는 비운다.
+                    "널널하게"=LIGHT: 하루 1~2덩어리, 핵심만.
+                  사용자가 이 이름으로 답하거나 말했으면 source=USER. 말하지 않았으면 대화와 사용자에 대해 아는 것으로 네가
+                  추정한다(정해진 상황→단계 규칙은 없다): source=INFERRED, reason=근거 한 줄(뒤에 "'많이'로 봤어요"가 이어지게
+                  "시험 대비라"처럼 쓴다), 확신이 낮으면
+                  confirmationRequired=true(서버가 네 추정을 첫 선택지로 한 번 묻는다), 높으면 false(묻지 않고 진행한다).
+                  짐작조차 안 되면 SET하지 않는다 — 서버가 네 단계를 한 번 묻는다. 이 필드만은 confirmationRequired가
+                  "확신이 낮다"는 뜻이다(규칙 25의 예외).
                 "1시간"은 durationMinutes=60이다. 날짜는 시스템 프롬프트의 현재 시간 정보를 기준으로 실제 날짜로 적는다.
                 "근무 후", "퇴근하고", "끝나고 나서"는 AFTER_EACH_WORK_SHIFT다. "근무 전", "출근 전",
                 "가기 전에"는 BEFORE_EACH_WORK_SHIFT다. "이번 주"처럼 기간을 말하면 그 실제 날짜를
@@ -115,7 +123,8 @@ public final class DraftPromptBuilder {
               },
               "draftOps": [
                 {"draftId": 31 또는 "new-0", "op": "SET", "field": "필드명", "value": 값,
-                 "source": "USER"|"INFERRED", "confirmationRequired": true|false},
+                 "source": "USER"|"INFERRED", "confirmationRequired": true|false,
+                 "reason": "INFERRED일 때 근거 한 줄(선택)"},
                 {"draftId": 31, "op": "CLEAR", "field": "필드명"},
                 {"draftId": 31, "op": "RETYPE", "draftType": "CREATE_ROUTINE"},
                 {"draftId": 32, "op": "CANCEL"}
@@ -165,6 +174,10 @@ public final class DraftPromptBuilder {
                 continue;
             }
             for (Map.Entry<String, DraftField> entry : draft.getFields().entrySet()) {
+                if (DraftSlotRegistry.INTENSITY_ASKED.equals(entry.getKey())) {
+                    // 서버 표시는 값 줄로 싣지 않고 뜻으로 적는다(아래).
+                    continue;
+                }
                 DraftField field = entry.getValue();
                 sb.append("  ").append(entry.getKey()).append(": ").append(renderValue(field))
                         .append(" (").append(field.source().name());
@@ -172,6 +185,9 @@ public final class DraftPromptBuilder {
                     sb.append(", 확인 필요");
                 }
                 sb.append(")\n");
+            }
+            if (draft.getFields().containsKey(DraftSlotRegistry.INTENSITY_ASKED)) {
+                sb.append("  강도는 이미 한 번 물었다 — 다시 묻지 않는다\n");
             }
             sb.append("  필수 누락: ")
                     .append(draft.getMissingRequired().isEmpty() ? "없음" : String.join(", ", draft.getMissingRequired()))

@@ -10,7 +10,7 @@ import java.util.List;
  *
  * @param periodPlanDraft requestedAction=CREATE_PERIOD_PLAN 턴에서만 값이 있다. 계획 화면의
  *                        /api/plans/draft 응답과 같은 모양이라 같은 검토 컴포넌트가 받는다.
- * @param quickReplies    되묻는 질문에 붙는 짧은 선택지(예: 강도 "가볍게/보통/집중"). 누르면
+ * @param quickReplies    되묻는 질문에 붙는 짧은 선택지(예: 강도 "꽉 채우기/많이/적당히/널널하게"). 누르면
  *                        그 문장을 일반 메시지로 보낸다. 없으면 빈 배열.
  */
 public record AiTurnCompletedPayload(

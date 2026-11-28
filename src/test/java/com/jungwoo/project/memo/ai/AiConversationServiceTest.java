@@ -733,7 +733,8 @@ class AiConversationServiceTest {
 
         // (2026-09-19) 강도는 필수 질문이 아니다. 모르면 '보통'을 가정으로 두고 그렇게 말한 뒤 바로 제안한다.
         assertThat(sink.completed.responseType()).isEqualTo(AiResponseType.OFFER);
-        assertThat(sink.completed.reply()).startsWith("만들어볼까요?").contains("'보통'을 기준으로");
+        // (2026-11-29) 예전에는 "'보통'을 기준으로"였다. 이제 강도 이름이 "적당히"다.
+        assertThat(sink.completed.reply()).startsWith("만들어볼까요?").contains("강도는 '적당히'로 잡아요");
         assertThat(sink.completed.quickReplies()).isEmpty();
         assertThat(sink.offerAction).isNotNull();
         assertThat(sink.offerAction.intensity())
@@ -759,7 +760,8 @@ class AiConversationServiceTest {
 
         // 기간 계획이 강도를 되물을 때는 이미 아는 기간이 붙어 있어도 계약 위반이 아니다.
         assertThat(sink.completed.responseType()).isEqualTo(AiResponseType.CHAT);
-        assertThat(sink.completed.quickReplies()).containsExactly("가볍게", "보통", "집중");
+        // (2026-11-29) 예전에는 가볍게 / 보통 / 집중 셋이었다. 이제 네 단계(꽉 채우기 → 널널하게)다.
+        assertThat(sink.completed.quickReplies()).containsExactly("꽉 채우기", "많이", "적당히", "널널하게");
         verify(aiTurnLifecycleService, never()).completeTurnFailure(any(), any(), any());
     }
 

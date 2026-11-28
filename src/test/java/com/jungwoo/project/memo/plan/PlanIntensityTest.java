@@ -22,6 +22,7 @@ class PlanIntensityTest {
             // 명세 §11.3의 세 값
             "LIGHT,    600, 240",
             "NORMAL,   600, 390",
+            "HIGH,     600, 450",
             "FOCUSED,  600, 510",
             // 15분 단위 내림: 925 × 65% = 601.25 → 600, 100 × 40% = 40 → 30
             "NORMAL,   925, 600",
@@ -41,6 +42,7 @@ class PlanIntensityTest {
     void ratiosLiveInOnePlace_andNoneIsOneHundredPercent() {
         assertThat(PlanIntensity.LIGHT.getFillPercent()).isEqualTo(40);
         assertThat(PlanIntensity.NORMAL.getFillPercent()).isEqualTo(65);
+        assertThat(PlanIntensity.HIGH.getFillPercent()).isEqualTo(75);
         assertThat(PlanIntensity.FOCUSED.getFillPercent()).isEqualTo(85);
         for (PlanIntensity intensity : PlanIntensity.values()) {
             assertThat(intensity.getFillPercent()).as("%s는 100%% 모드가 아니다", intensity).isLessThan(100);
@@ -68,9 +70,11 @@ class PlanIntensityTest {
         for (int available = 60; available <= 3000; available += 60) {
             int light = PlanIntensity.LIGHT.targetMinutesFor(available);
             int normal = PlanIntensity.NORMAL.targetMinutesFor(available);
+            int high = PlanIntensity.HIGH.targetMinutesFor(available);
             int focused = PlanIntensity.FOCUSED.targetMinutesFor(available);
             assertThat(light).as("%d분: LIGHT <= NORMAL", available).isLessThanOrEqualTo(normal);
-            assertThat(normal).as("%d분: NORMAL <= FOCUSED", available).isLessThanOrEqualTo(focused);
+            assertThat(normal).as("%d분: NORMAL <= HIGH", available).isLessThanOrEqualTo(high);
+            assertThat(high).as("%d분: HIGH <= FOCUSED", available).isLessThanOrEqualTo(focused);
         }
     }
 
@@ -88,10 +92,27 @@ class PlanIntensityTest {
     @Test
     void enumNamesMatchTheDatabaseCheckConstraint() {
         // chk_ai_proposals_plan_intensity / chk_plan_versions_intensity가
-        // ('LIGHT','NORMAL','FOCUSED')를 강제한다. enum 상수 이름을 바꾸면 저장이 실패한다.
-        // 과거 PlanVersion의 intensity·target_minutes는 그때 값 그대로 읽힌다.
+        // ('LIGHT','NORMAL','HIGH','FOCUSED')를 강제한다(docs/sql/2026-11-29-plan-intensity-high.sql). enum 상수 이름을 바꾸면
+        // 저장이 실패한다. 과거 PlanVersion의 intensity·target_minutes는 그때 값 그대로 읽힌다.
+        // (2026-11-29) 예전에는 LIGHT·NORMAL·FOCUSED 셋이었다. 기존 이름은 그대로 두고 HIGH만 더했다.
         assertThat(PlanIntensity.values())
                 .extracting(Enum::name)
-                .containsExactly("LIGHT", "NORMAL", "FOCUSED");
+                .containsExactly("LIGHT", "NORMAL", "HIGH", "FOCUSED");
+    }
+
+    /** (2026-11-29) HIGH(많이)는 NORMAL(적당히)과 FOCUSED(꽉 채우기) 사이다 — 선언 순서와 비율 모두. */
+    @Test
+    void highSitsBetweenNormalAndFocused() {
+        assertThat(PlanIntensity.HIGH.ordinal()).isGreaterThan(PlanIntensity.NORMAL.ordinal())
+                .isLessThan(PlanIntensity.FOCUSED.ordinal());
+        assertThat(PlanIntensity.HIGH.getFillPercent()).isGreaterThan(PlanIntensity.NORMAL.getFillPercent())
+                .isLessThan(PlanIntensity.FOCUSED.getFillPercent());
+    }
+
+    /** 화면·버튼 이름. 상담의 빠른 답 버튼 문구와 같다. */
+    @Test
+    void labels() {
+        assertThat(PlanIntensity.values()).extracting(PlanIntensity::getLabel)
+                .containsExactly("널널하게", "적당히", "많이", "꽉 채우기");
     }
 }

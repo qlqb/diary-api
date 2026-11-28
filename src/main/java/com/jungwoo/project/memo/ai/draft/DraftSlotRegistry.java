@@ -45,6 +45,14 @@ public final class DraftSlotRegistry {
     public static final String DATE_RANGE = "dateRange";
     public static final String INTENSITY = "intensity";
 
+    /**
+     * (2026-11-29) 서버만 쓰는 표시: 이 기간 계획에 강도를 이미 한 번 물었다(값 true, 출처 SYSTEM). 강도는 대화에서 한 번만
+     * 묻는다 — 물은 뒤에는 상담 AI의 추정이 여전히 확신 낮음이어도 그대로 제안하고, 끝내 답이 없으면 기본 강도로 채운다.
+     * ask_count는 날짜를 물은 것까지 세므로 이 판단에 못 쓴다. fields JSON에 함께 저장돼 다음 턴에도 남고, 모델은 SET할 수
+     * 없다(allowedFields에 없다).
+     */
+    public static final String INTENSITY_ASKED = "intensityAsked";
+
     // ---- anchor 값 ----
     public static final String ANCHOR_FIRST_CLASS_OF_DAY = "FIRST_CLASS_OF_DAY";
     public static final String ANCHOR_BEFORE_EACH_WORK_SHIFT = "BEFORE_EACH_WORK_SHIFT";
@@ -57,6 +65,9 @@ public final class DraftSlotRegistry {
     public static final String REASON_DRAFT_LABEL = "DRAFT_LABEL";
     public static final String REASON_ANCHOR_IMPLIES = "ANCHOR_IMPLIES";
     public static final String REASON_UNCONFIRMED = "UNCONFIRMED";
+    public static final String REASON_INTENSITY_ASKED = "INTENSITY_ASKED_ONCE";
+    /** 강도를 한 번 물었는데 답이 없어 기본 강도로 채웠다. 다시 묻지 않는다. */
+    public static final String REASON_INTENSITY_DEFAULT_AFTER_ASK = "INTENSITY_DEFAULT_AFTER_ASK";
 
     /**
      * anchor는 있는데 실제 데이터로 펼칠 수 없을 때 missing_required에 넣는 가상 키.
@@ -102,6 +113,8 @@ public final class DraftSlotRegistry {
     private static final Set<String> SCHEDULE_FIELDS = Set.of(
             TITLE, ANCHOR, DATE, START_TIME, DURATION_MINUTES, DATE_RANGE);
     private static final Set<String> PERIOD_PLAN_FIELDS = Set.of(START_DATE, END_DATE, INTENSITY);
+    /** 서버만 쓰는 필드. RETYPE으로도 지우지 않지만(같은 타입일 때) 모델이 SET할 수는 없다. */
+    private static final Set<String> PERIOD_PLAN_SERVER_FIELDS = Set.of(INTENSITY_ASKED);
 
     private DraftSlotRegistry() {
     }
@@ -113,6 +126,11 @@ public final class DraftSlotRegistry {
             case CREATE_SCHEDULE -> SCHEDULE_FIELDS;
             case CREATE_PERIOD_PLAN -> PERIOD_PLAN_FIELDS;
         };
+    }
+
+    /** 이 타입에서 서버만 쓰는 필드(모델 SET 불가). */
+    public static Set<String> serverOnlyFields(DraftType type) {
+        return type == DraftType.CREATE_PERIOD_PLAN ? PERIOD_PLAN_SERVER_FIELDS : Set.of();
     }
 
     /** 이 타입에서 유효한 anchor 값인가. 아니면 그 SET은 버린다. */

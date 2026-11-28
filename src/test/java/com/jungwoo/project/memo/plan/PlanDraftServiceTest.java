@@ -378,6 +378,16 @@ class PlanDraftServiceTest {
                 .doesNotContain("[남는 시간")
                 .doesNotContain("학습 예산");
         assertThat(PeriodPlanDraftGenerator.intensityWord(PlanIntensity.LIGHT)).startsWith("널널하게");
+        // (2026-11-29) 예전에는 세 단계였다. 이제 네 단계이고 뜻(무엇을 비워 두는지)이 서로 다르다. 숫자 비율은 없다.
+        java.util.Set<String> words = new java.util.HashSet<>();
+        for (PlanIntensity intensity : PlanIntensity.values()) {
+            String word = PeriodPlanDraftGenerator.intensityWord(intensity);
+            assertThat(word).startsWith(intensity.getLabel() + " — ").doesNotContain("%");
+            words.add(word);
+        }
+        assertThat(words).hasSize(4);
+        assertThat(PeriodPlanDraftGenerator.intensityWord(PlanIntensity.HIGH)).startsWith("많이").contains("긴 휴식");
+        assertThat(PeriodPlanDraftGenerator.intensityWord(PlanIntensity.NORMAL)).contains("절반쯤");
         assertThat(PeriodPlanDraftGenerator.intensityWord(null)).isEqualTo(PeriodPlanDraftGenerator.intensityWord(PlanIntensity.DEFAULT));
     }
 

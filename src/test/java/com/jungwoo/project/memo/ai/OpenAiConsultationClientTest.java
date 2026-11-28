@@ -197,6 +197,32 @@ class OpenAiConsultationClientTest {
     }
 
     /*
+     * (2026-11-29) 사용자 결정: 강도는 네 단계(꽉 채우기·많이·적당히·널널하게)이고, 프롬프트에는 각 단계의 뜻(무엇을 비워 두는지)만
+     * 둔다. 예전에는 "시험·마감이 가깝다 → FOCUSED", "'조금만·쉬엄쉬엄' → LIGHT" 같은 상황→단계 규칙이 있었다. 이제 상담 AI가
+     * 대화와 사용자에 대해 아는 것으로 추정한다. 버튼 이름 → enum 대응("많이"=HIGH)은 이름 대응이라 남긴다.
+     */
+    @Test
+    void systemPrompt_definesFourIntensityLevels_withoutSituationMappings() {
+        String consult = OpenAiConsultationClient.SYSTEM_PROMPT;
+        String draft = com.jungwoo.project.memo.ai.draft.DraftPromptBuilder.SYSTEM_RULES;
+
+        for (String prompt : java.util.List.of(consult, draft)) {
+            assertThat(prompt).contains("꽉 채우기").contains("많이").contains("적당히").contains("널널하게");
+            assertThat(prompt).contains("하루 1~2덩어리").contains("하루의 절반쯤").contains("등록 일정·짧은 휴식만")
+                    .contains("긴 휴식과 하루 중 한 덩어리");
+            assertThat(prompt).doesNotContain("마감이 가깝다").doesNotContain("→ FOCUSED").doesNotContain("→ LIGHT")
+                    .doesNotContain("쉬엄쉬엄").doesNotContain("빡세게").doesNotContain("시험·마감·\"최대한\"");
+            assertThat(prompt).doesNotContainPattern("\\S+ → (FOCUSED|HIGH|NORMAL|LIGHT)");
+        }
+        // 이름 대응은 명시한다 — 사용자가 버튼 "많이"를 누르면 HIGH로 읽어야 한다.
+        assertThat(consult).contains("HIGH    = \"많이\"");
+        assertThat(draft).contains("\"많이\"=HIGH").contains("intensity(\"LIGHT\"|\"NORMAL\"|\"HIGH\"|\"FOCUSED\")");
+        // 확신과 근거: draft intensity의 confirmationRequired·reason으로 낸다.
+        assertThat(draft).contains("reason=근거 한 줄").contains("확신이 낮으면");
+        assertThat(draft).contains("\"reason\": \"INFERRED일 때 근거 한 줄(선택)\"");
+    }
+
+    /*
      * 진입 탭이 아니라 의도가 계획 경로를 정한다. 모델은 목적(PERIOD_PLAN/EXECUTION_CHANGE)을
      * 명시하고, 기간 계획이면 OFFER 단계에서 기간·강도·대상 프로젝트를 채운다. 강도를 모르면
      * 한 번 묻고, 자연어(가볍게/적당히/빡세게)를 세 강도로 읽는다. 항목은 만들지 않는다 — 서버의
@@ -207,18 +233,21 @@ class OpenAiConsultationClientTest {
         String prompt = OpenAiConsultationClient.SYSTEM_PROMPT;
 
         assertThat(prompt).contains("\"proposalPurpose\": \"PERIOD_PLAN\" 또는 \"EXECUTION_CHANGE\" 또는 null");
-        assertThat(prompt).contains("\"planIntensity\": \"LIGHT\" 또는 \"NORMAL\" 또는 \"FOCUSED\" 또는 null");
+        // (2026-11-29) 예전에는 세 강도였다. 이제 HIGH(많이)가 더해진 네 단계다.
+        assertThat(prompt).contains("\"planIntensity\": \"LIGHT\" 또는 \"NORMAL\" 또는 \"HIGH\" 또는 \"FOCUSED\" 또는 null");
         assertThat(prompt).contains("\"targetCourseIds\"");
         assertThat(prompt).contains("어느 탭에서 말했는지가 아니라 사용자의");
         assertThat(prompt).contains("PERIOD_PLAN(기간 계획)");
         assertThat(prompt).contains("EXECUTION_CHANGE(실행 조정·단건)");
         // (2026-09-19) 강도는 필수 질문이 아니고, 범위·깊이·시간은 서로 다른 조건이다.
-        // (2026-11-29) 강도는 상황으로 추정하고, 확신이 없을 때만 한 번 묻는다.
-        assertThat(prompt).contains("확신이 서지 않으면 비워 둔다");
+        // (2026-11-29) 예전에는 "확신이 서지 않으면 비워 둔다"였다. 이제 추정과 함께 확신·근거를 내고, 확신이 낮으면 서버가 한 번 묻는다.
+        assertThat(prompt).contains("확신(높음/낮음)과 근거 한 줄을 낸다");
+        assertThat(prompt).contains("이미 한 번 물었거나 사용자가 답했으면 다시 묻지 않는다");
         assertThat(prompt).contains("범위·깊이·시간은 서로 다른 조건이다");
         assertThat(prompt).contains("TIME_BUDGET");
-        assertThat(prompt).contains("FOCUSED = 꽉 채우기").contains("LIGHT = 널널하게");
-        assertThat(prompt).contains("시험·기말·중간·마감이 가깝다");
+        // (2026-11-29) 예전에는 "시험·기말·중간·마감이 가깝다 → FOCUSED" 같은 상황→강도 규칙이 있었다. 이제 뜻만 준다
+        // (아래 intensity 테스트가 자세히 고정한다).
+        assertThat(prompt).contains("FOCUSED = \"꽉 채우기\"").contains("LIGHT   = \"널널하게\"");
         assertThat(prompt).contains("같은 확인을 두 번 하지 않는다");
         assertThat(prompt).contains("\"consult\": {");
         assertThat(prompt).contains("기간 계획과 기존 항목 조정을 한 번에 섞지 않는다");

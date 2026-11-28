@@ -103,14 +103,16 @@ public class AiConversationService {
 
     /**
      * 기간 계획인데 강도를 모를 때 서버가 되묻는 문장. 모델이 ASK를 낼 때도 같은 취지로 묻고
-     * missingInformation에 {@link #PLAN_INTENSITY_MISSING}을 적으면 화면이 세 선택지를 붙인다.
+     * missingInformation에 {@link #PLAN_INTENSITY_MISSING}을 적으면 화면이 네 선택지를 붙인다.
+     * (2026-11-29) 예전에는 가볍게 / 보통 / 집중 셋이었다. 이제 draft 경로와 같은 네 단계 이름이다.
      */
     static final String INTENSITY_QUESTION =
-            "이번 기간의 남는 시간 중 어느 정도를 공부로 채울까요? 가볍게 / 보통 / 집중 중에 골라주세요.";
+            "이번 계획은 시간을 얼마나 채울까요? 꽉 채우기 / 많이 / 적당히 / 널널하게 중에 골라 주세요.";
     static final String PERIOD_QUESTION =
             "어느 기간의 계획을 만들까요? 오늘, 이번 주 남은 기간, 다음 주처럼 실제 날짜로 말해주세요.";
     static final String PLAN_INTENSITY_MISSING = "PLAN_INTENSITY";
-    static final List<String> INTENSITY_QUICK_REPLIES = List.of("가볍게", "보통", "집중");
+    static final List<String> INTENSITY_QUICK_REPLIES =
+            com.jungwoo.project.memo.ai.draft.DraftTurnResolver.INTENSITY_QUICK_REPLIES;
 
     /**
      * 기간 계획 초안 지시를 만들 때 대화에서 읽는 메시지 수의 상한(조회 크기를 묶는 값이지 발언 수 제한이 아니다).
@@ -392,7 +394,7 @@ public class AiConversationService {
     private com.jungwoo.project.memo.ai.photo.AiMessagePhotoMapper messagePhotoMapper;
 
     static final String ASSUMED_INTENSITY_NOTE =
-            " (분량은 '보통'을 기준으로 잡아요. 쓸 수 있는 시간을 말해 줬다면 그 시간이 우선이에요.)";
+            " (강도는 '적당히'로 잡아요. 쓸 수 있는 시간을 말해 줬다면 그 시간이 우선이에요.)";
 
     static final String PLAN_NOW_MESSAGE = "지금까지 얘기한 내용으로 계획을 만들어 줘. 남은 질문은 가정으로 두고 진행해 줘.";
 
