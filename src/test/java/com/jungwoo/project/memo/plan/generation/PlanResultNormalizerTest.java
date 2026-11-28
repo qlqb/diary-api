@@ -177,6 +177,60 @@ class PlanResultNormalizerTest {
                         LocalDate.of(2026, 9, 17), LocalDate.of(2026, 9, 18), LocalDate.of(2026, 9, 19), LocalDate.of(2026, 9, 20));
     }
 
+    /*
+     * (2026-11-28) 계획 AI가 날짜와 시각을 함께 정하면 그 시각은 "제안"으로 실린다. 항목은 배치 대상(UNSCHEDULED)으로 남아
+     * 미리보기가 검사하고, 걸리면 배치기가 그 날부터 기간 끝 사이에서 옮긴다. 날짜만 있으면 예전처럼 그날로 묶는다.
+     */
+    @Test
+    void 날짜와_시각을_함께_정하면_시각_제안으로_싣고_배치_대상으로_남긴다() {
+        PlanDraftAiResult ai = new PlanDraftAiResult("t", null, null, null, null, List.of(
+                timed("월 수업 뒤 회상", "2026-09-15", "13:30", "자료구조 수업이 12시에 끝난 뒤"),
+                timed("시각 형식 오류", "2026-09-16", "오후 2시", "?"),
+                timed("기간 밖 날짜", "2026-09-30", "10:00", "?"),
+                new PlanDraftAiResult.PlanDraftAiItem("날짜만", "한다 · 완료: 끝", null, null, 30, "SHOULD", 1L,
+                        "2026-09-17", "이유", List.of(), null, null, null)), null, null);
+
+        PlanResultNormalizer.Normalized out = PlanResultNormalizer.normalize(ai, START, END, NOW, COURSES, collector.build(),
+                Map.of(), Map.of(), List.of(), List.of());
+
+        var timed = out.items().get(0);
+        assertThat(timed.placementType()).isEqualTo(PlacementType.UNSCHEDULED);
+        assertThat(timed.suggestedStartAt()).isEqualTo(LocalDateTime.of(2026, 9, 15, 13, 30));
+        assertThat(timed.timeReason()).isEqualTo("자료구조 수업이 12시에 끝난 뒤");
+        // 걸렸을 때 옮길 범위: 모델이 고른 날부터 기간 끝까지(첫날로 되돌리지 않는다)
+        assertThat(timed.earliestStartDate()).isEqualTo(LocalDate.of(2026, 9, 15));
+        assertThat(timed.deadlineDate()).isEqualTo(END);
+
+        var badTime = out.items().get(1);
+        assertThat(badTime.suggestedStartAt()).isNull();
+        assertThat(badTime.timeReason()).isNull();
+        assertThat(badTime.placementType()).isEqualTo(PlacementType.DATE_ONLY);
+
+        var outOfRange = out.items().get(2);
+        assertThat(outOfRange.suggestedStartAt()).isNull();
+        assertThat(outOfRange.placementType()).isEqualTo(PlacementType.UNSCHEDULED);
+
+        var dateOnly = out.items().get(3);
+        assertThat(dateOnly.placementType()).isEqualTo(PlacementType.DATE_ONLY);
+        assertThat(dateOnly.suggestedStartAt()).isNull();
+    }
+
+    @Test
+    void 시각_문자열은_HH_mm만_읽는다() {
+        LocalDate d = LocalDate.of(2026, 9, 15);
+        assertThat(PlanResultNormalizer.suggestedStartOf(d, "9:05")).isEqualTo(d.atTime(9, 5));
+        assertThat(PlanResultNormalizer.suggestedStartOf(d, " 21:30 ")).isEqualTo(d.atTime(21, 30));
+        assertThat(PlanResultNormalizer.suggestedStartOf(d, "24:00")).isNull();
+        assertThat(PlanResultNormalizer.suggestedStartOf(d, "21:3")).isNull();
+        assertThat(PlanResultNormalizer.suggestedStartOf(null, "10:00")).isNull();
+        assertThat(PlanResultNormalizer.suggestedStartOf(d, null)).isNull();
+    }
+
+    private static PlanDraftAiResult.PlanDraftAiItem timed(String title, String date, String time, String why) {
+        return new PlanDraftAiResult.PlanDraftAiItem(title, "한다 · 완료: 끝", null, null, 40, "SHOULD", 1L, date, "이유",
+                List.of(), null, null, null, null, null, time, why);
+    }
+
     private static PlanDraftAiResult.PlanDraftAiItem item(String title, List<String> refs, String deadlineRef, String target) {
         return new PlanDraftAiResult.PlanDraftAiItem(title, "한다 · 완료: 끝", null, null, 30, "SHOULD", 1L, null, "이유", refs,
                 deadlineRef, target, null);

@@ -114,6 +114,16 @@ public class SchedulePreviewService {
         LocalDate requestedStart = request.getHorizonStart() != null ? request.getHorizonStart() : proposal.getPlanStartDate();
         LocalDate horizonStart = requestedStart != null && requestedStart.isAfter(today) ? requestedStart : today;
         LocalDate maxHorizonEnd = horizonStart.plusDays(maxHorizonDays - 1L);
+        /*
+         * (2026-11-28) 계획 AI가 시각을 정한 초안은 계획 기간 끝까지 본다. 7일 상한은 배치기가 시각을 정하던 때의 범위였다 —
+         * 9일 계획이면 8·9일째 항목은 모델이 이미 날짜·시각을 정했는데도 "배치 가능한 시간이 부족함"으로 빠졌다(실호출).
+         * 계획 확정 상한(31일)을 넘지 않는다.
+         */
+        if (proposal.getPlanEndDate() != null && proposal.getPlanEndDate().isAfter(maxHorizonEnd)
+                && openItems.stream().anyMatch(item -> fromJson(item.getOriginalPayload()).suggestedStartAt() != null)) {
+            LocalDate planCap = horizonStart.plusDays(MAX_SUGGESTED_HORIZON_DAYS - 1L);
+            maxHorizonEnd = proposal.getPlanEndDate().isAfter(planCap) ? planCap : proposal.getPlanEndDate();
+        }
         LocalDate horizonEnd = request.getHorizonEnd() != null && request.getHorizonEnd().isBefore(maxHorizonEnd)
                 ? request.getHorizonEnd() : maxHorizonEnd;
         if (horizonEnd.isBefore(horizonStart)) {
@@ -197,6 +207,32 @@ public class SchedulePreviewService {
                     ? earliestStartDate.atStartOfDay() : horizonStart.atStartOfDay();
             LocalDateTime effectiveEarliest = now.isAfter(earliestFloor) ? now : earliestFloor;
             LocalDateTime effectiveDeadline = deadlineDate != null ? deadlineDate.plusDays(1).atStartOfDay() : null;
+
+            /*
+             * (2026-11-28) 계획 AI가 정한 시각. 검사를 통과하면 그 시각을 그대로 쓰고 배치기에 넘기지 않는다 — "무엇을 언제"의
+             * 판단(수업 직후·마감 전날·주말 오전)은 모델이 하고, 서버는 지켜야 할 것만 지킨다. 걸리면 아래 배치기가 옮긴다.
+             */
+            if (payload.suggestedStartAt() != null && duration != null && duration > 0) {
+                LocalDateTime suggestedStart = payload.suggestedStartAt();
+                LocalDateTime suggestedEnd = suggestedStart.plusMinutes(duration);
+                String rejected = suggestedSlotProblem(suggestedStart, suggestedEnd, now, horizonStart, horizonEnd,
+                        availability.windows(), busyWindows, effectiveDeadline, payload.deadlineAt());
+                if (rejected == null) {
+                    placed.add(PlacedItemDto.builder()
+                            .proposalItemId(item.getProposalItemId())
+                            .title(title)
+                            .placementType(PlacementType.TIME_FIXED)
+                            .scheduledDate(suggestedStart.toLocalDate())
+                            .scheduledStartAt(suggestedStart)
+                            .scheduledEndAt(suggestedEnd)
+                            .reason(payload.timeReason() != null ? payload.timeReason() : SUGGESTED_REASON)
+                            .build());
+                    busyWindows.add(new BusyWindow(suggestedStart, suggestedEnd, title));
+                    continue;
+                }
+                log.info("배치 미리보기: AI가 정한 시각을 쓰지 못해 배치기로 넘긴다. proposalItemId={}, 시각={}, 이유={}",
+                        item.getProposalItemId(), suggestedStart, rejected);
+            }
 
             List<TimeSlotOption> candidates = buildCandidates(
                     availability.windows(), duration, effectiveEarliest, candidateEnd, effectiveDeadline);
@@ -497,6 +533,44 @@ public class SchedulePreviewService {
             return truncated;
         }
         return truncated.plusMinutes(slotGranularityMinutes - remainder);
+    }
+
+    /** 계획 AI가 정한 시각을 그대로 쓸 때, 모델이 이유를 적지 않았으면 붙이는 말. */
+    static final String SUGGESTED_REASON = "AI가 정한 시각이에요";
+
+    /** 지금부터 이만큼 뒤부터 시작해야 한다 — 18:23에 18:30 할 일을 내밀면 시작할 준비가 안 된다(2026-11-28). */
+    static final int SUGGESTED_LEAD_MINUTES = 30;
+
+    /** AI가 시각을 정한 초안의 미리보기 범위 상한 — 계획 확정 상한(PlanConfirmService.MAX_PLAN_DAYS)과 같다. */
+    static final int MAX_SUGGESTED_HORIZON_DAYS = 31;
+
+    /**
+     * 계획 AI가 정한 시각의 문제. 쓸 수 있으면 null, 아니면 로그에 남길 짧은 이유.
+     *
+     * <p>지키는 것은 다섯 가지뿐이다: 지금보다 충분히 뒤, 미리보기 범위 안, 빈 시간 구간 하나에 통째로 들어감(수업·약속·근무를
+     * 뺀 구간), 이미 놓인 것과 겹치지 않음, 마감 전. 언제가 좋은지의 판단은 여기서 하지 않는다 — 그건 모델의 몫이다.
+     */
+    static String suggestedSlotProblem(LocalDateTime start, LocalDateTime end, LocalDateTime now,
+                                       LocalDate horizonStart, LocalDate horizonEnd,
+                                       List<AvailabilityWindow> windows, List<BusyWindow> busy,
+                                       LocalDateTime deadline, LocalDateTime deadlineAt) {
+        if (start.isBefore(now.plusMinutes(SUGGESTED_LEAD_MINUTES))) {
+            return "지금과 너무 가깝거나 지남";
+        }
+        if (start.toLocalDate().isBefore(horizonStart) || start.toLocalDate().isAfter(horizonEnd)) {
+            return "미리보기 범위 밖";
+        }
+        boolean inside = windows.stream().anyMatch(w -> !w.startAt().isAfter(start) && !w.endAt().isBefore(end));
+        if (!inside) {
+            return "빈 시간 밖";
+        }
+        if (busy.stream().anyMatch(b -> b.overlaps(start, end))) {
+            return "다른 일정과 겹침";
+        }
+        if ((deadline != null && end.isAfter(deadline)) || (deadlineAt != null && end.isAfter(deadlineAt))) {
+            return "마감 뒤";
+        }
+        return null;
     }
 
     private String reasonFor(AvailabilityConfidence confidence) {

@@ -1515,7 +1515,8 @@ public class AiConversationService {
         StringBuilder sb = new StringBuilder(period).append(" 계획 초안을 만들었어요. 항목 ")
                 .append(generated.items().size()).append("개, 합계 약 ").append(minutesText(proposed)).append(".");
         if (PeriodPlanDraftGenerator.CONFIDENCE_ALL_DEFAULT.equals(generated.availabilityConfidenceSummary())) {
-            sb.append(" 등록된 일정이 없어 하루 중 가능한 시간은 가정이에요 — 배치는 임시예요.");
+            // 수업·약속은 이미 빼고 계산한다. 모르는 것은 "언제 공부할 수 있는가"다 — 일정이 없다고 말하면 방금 넣은 수업을 못 본 것처럼 읽힌다.
+            sb.append(" 공부할 수 있는 시간을 아직 몰라서, 수업·약속을 뺀 기본 시간대로 가정했어요 — 언제가 좋은지 알려 주면 맞춰요.");
         }
         if (generated.strategy() != null && hasText(generated.strategy().goal())) {
             sb.append(" 목표: ").append(generated.strategy().goal().strip());

@@ -63,6 +63,17 @@ public class StartHelpService {
     @Value("${spring.ai.openai.chat.model:gpt-5.6-luna}")
     private String modelName = "gpt-5.6-luna";
 
+    /**
+     * 공부할 때 쓰는 AI의 모델(2026-11-28: sol). 비어 있으면 전역 모델 — 그때는 모델을 고르지 않는 예전 호출 그대로 부른다.
+     * 사용량 기록에는 실제로 부른 모델을 남긴다.
+     */
+    @Value("${ai.learning.model:}")
+    private String learningModel = "";
+
+    private String effectiveModel() {
+        return learningModel == null || learningModel.isBlank() ? modelName : learningModel;
+    }
+
     @Value("${ai.request.timeout-seconds:90}")
     private int requestTimeoutSeconds = 90;
 
@@ -147,7 +158,7 @@ public class StartHelpService {
                 .requestKind(requestKind)
                 .requestText(requestText)
                 .helpJson(write(stored))
-                .model(modelName)
+                .model(effectiveModel())
                 .build();
         helpMapper.insert(row);
         log.info("시작 도움 생성: proposalItemId={}, executionItemId={}, kind={}, grounded={}",
@@ -220,7 +231,9 @@ public class StartHelpService {
         AiStreamParser parser = new AiStreamParser();
         AtomicReference<Usage> usage = new AtomicReference<>();
         try {
-            aiConsultationClient.streamTurn(SYSTEM_PROMPT, sb.toString(), 1200)
+            (learningModel == null || learningModel.isBlank()
+                    ? aiConsultationClient.streamTurn(SYSTEM_PROMPT, sb.toString(), 1200)
+                    : aiConsultationClient.streamTurn(SYSTEM_PROMPT, sb.toString(), 1200, learningModel))
                     .timeout(Duration.ofSeconds(requestTimeoutSeconds))
                     .doOnNext(r -> {
                         parser.onChunk(AiChatResponseUtils.extractText(r));
@@ -295,7 +308,7 @@ public class StartHelpService {
     }
 
     private void record(Long userId, Usage usage, UsageResultStatus status) {
-        aiUsageLimitService.record(userId, null, null, modelName,
+        aiUsageLimitService.record(userId, null, null, effectiveModel(),
                 AiChatResponseUtils.safeTokenCount(usage, true), null,
                 AiChatResponseUtils.safeTokenCount(usage, false), status,
                 status == UsageResultStatus.SUCCESS ? null : ErrorCode.AI_GENERATION_FAILED.getCode(),

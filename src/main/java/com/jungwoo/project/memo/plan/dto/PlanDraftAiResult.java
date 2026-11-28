@@ -125,14 +125,29 @@ public record PlanDraftAiResult(
              * (2026-10-05) 이 항목으로 이루려는 학습 목표 한 줄. 근거 종류(목차 추론·자료·사용자)는 모델이 정하지 않는다 —
              * 서버가 인용 근거로 정한다.
              */
-            String goal
+            String goal,
+            /**
+             * (2026-11-28) 모델이 정한 시작 시각 "HH:mm". scheduledDate와 함께 있을 때만 뜻이 있다. 서버는 이 시각을
+             * 그대로 믿지 않는다 — 배치 미리보기가 빈 시간·겹침·지금 시각을 검사해 통과한 것만 쓰고, 걸린 항목은 배치기가 옮긴다.
+             */
+            String startTime,
+            /** 그 날·그 시각을 고른 이유 한 줄. 저장만 하고 화면에는 기본으로 보이지 않는다. */
+            String timeReason
     ) {
+        public PlanDraftAiItem(String title, String description, String doneCriteria, String actionType,
+                               Integer expectedMinutes, String priority, Long courseId, String scheduledDate,
+                               String reason, List<String> refIds, String deadlineRefId, String targetCompleteAt,
+                               String reflects, String origin, String goal) {
+            this(title, description, doneCriteria, actionType, expectedMinutes, priority, courseId, scheduledDate,
+                    reason, refIds, deadlineRefId, targetCompleteAt, reflects, origin, goal, null, null);
+        }
+
         public PlanDraftAiItem(String title, String description, String doneCriteria, String actionType,
                                Integer expectedMinutes, String priority, Long courseId, String scheduledDate,
                                String reason, List<String> refIds, String deadlineRefId, String targetCompleteAt,
                                String reflects, String origin) {
             this(title, description, doneCriteria, actionType, expectedMinutes, priority, courseId, scheduledDate,
-                    reason, refIds, deadlineRefId, targetCompleteAt, reflects, origin, null);
+                    reason, refIds, deadlineRefId, targetCompleteAt, reflects, origin, null, null, null);
         }
 
         public PlanDraftAiItem(String title, String description, String doneCriteria, String actionType,
@@ -140,14 +155,14 @@ public record PlanDraftAiResult(
                                String reason, List<String> refIds, String deadlineRefId, String targetCompleteAt,
                                String reflects) {
             this(title, description, doneCriteria, actionType, expectedMinutes, priority, courseId, scheduledDate,
-                    reason, refIds, deadlineRefId, targetCompleteAt, reflects, null, null);
+                    reason, refIds, deadlineRefId, targetCompleteAt, reflects, null, null, null, null);
         }
 
         /** 예전 스키마(행동·완료 기준·마감 참조 없음)로 만드는 생성자. 테스트 픽스처가 쓴다. */
         public PlanDraftAiItem(String title, String description, Integer expectedMinutes, String priority,
                                Long courseId, String scheduledDate, String reason, List<String> refIds) {
             this(title, description, null, null, expectedMinutes, priority, courseId, scheduledDate, reason, refIds,
-                    null, null, null, null, null);
+                    null, null, null, null, null, null, null);
         }
     }
 

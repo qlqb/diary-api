@@ -84,8 +84,32 @@ public record ProposalItemPayload(
         String sourceLocator,
 
         /** 마감의 출처(CLASS / ASSIGNMENT / AI_PROPOSED / USER). 이 필드가 생기기 전 payload는 null로 읽힌다. */
-        String deadlineSource
+        String deadlineSource,
+
+        /**
+         * (2026-11-28) 계획 AI가 제안한 시작 시각. 배치 미리보기가 검사해 통과하면 이 시각을 쓰고, 아니면 배치기가 옮긴다.
+         * 사용자가 말한 고정 시각(TIME_FIXED)과 다르다 — 이건 제안이라 placementType은 UNSCHEDULED로 남는다.
+         */
+        LocalDateTime suggestedStartAt,
+        /** 그 시각을 고른 이유 한 줄. 저장만 한다. */
+        String timeReason
 ) {
+
+    /** 계획 AI의 시각 제안을 함께 담은 새 후보(기간 계획 경로). */
+    public static ProposalItemPayload create(
+            String title, String description, Integer expectedMinutes, String priority, LocalDate targetDate,
+            PlacementType placementType, LocalDateTime scheduledStartAt, LocalDateTime scheduledEndAt,
+            LocalDate earliestStartDate, LocalDate deadlineDate, Long courseId, LocalDateTime deadlineAt,
+            Long topicId, ActionType actionType, String doneCriteria,
+            DoneCriteriaSource doneCriteriaSource, String sourceLocator, String deadlineSource,
+            LocalDateTime suggestedStartAt, String timeReason
+    ) {
+        return new ProposalItemPayload(title, description, expectedMinutes, priority, targetDate,
+                placementType, scheduledStartAt, scheduledEndAt, earliestStartDate, deadlineDate,
+                ProposalOperation.CREATE, null, null, null, null, null, null, courseId, deadlineAt, topicId,
+                actionType, doneCriteria, doneCriteriaSource, sourceLocator, deadlineSource,
+                suggestedStartAt, timeReason);
+    }
 
     /** 새 실행 조각을 만드는(기존 흐름 그대로인) 후보. */
     public static ProposalItemPayload create(
@@ -150,10 +174,9 @@ public record ProposalItemPayload(
             Long topicId, ActionType actionType, String doneCriteria,
             DoneCriteriaSource doneCriteriaSource, String sourceLocator, String deadlineSource
     ) {
-        return new ProposalItemPayload(title, description, expectedMinutes, priority, targetDate,
-                placementType, scheduledStartAt, scheduledEndAt, earliestStartDate, deadlineDate,
-                ProposalOperation.CREATE, null, null, null, null, null, null, courseId, deadlineAt, topicId,
-                actionType, doneCriteria, doneCriteriaSource, sourceLocator, deadlineSource);
+        return create(title, description, expectedMinutes, priority, targetDate, placementType,
+                scheduledStartAt, scheduledEndAt, earliestStartDate, deadlineDate, courseId, deadlineAt,
+                topicId, actionType, doneCriteria, doneCriteriaSource, sourceLocator, deadlineSource, null, null);
     }
 
     /** 기존 조각을 조정하는 후보. */
@@ -181,7 +204,7 @@ public record ProposalItemPayload(
                 null, scheduledStartAt, scheduledEndAt, null, null,
                 operation, targetExecutionItemId, targetBaseVersion,
                 beforeTitle, beforeExpectedMinutes, beforeScheduledDate, reason, null, null, null,
-                null, null, null, null, null);
+                null, null, null, null, null, null, null);
     }
 
     /**

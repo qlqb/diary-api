@@ -75,8 +75,31 @@ public record ProposalItem(
          * AI_PROPOSED(모델이 제안한 완료 목표 — 사용자가 고칠 수 있다) / USER. 마감이 없으면 null.
          * 확인된 사실과 제안을 화면이 구분해 말하기 위한 값이다.
          */
-        String deadlineSource
+        String deadlineSource,
+
+        /**
+         * (2026-11-28) 계획 AI가 정한 시작 시각. fixedStartAt(사용자가 말한 시각 — 그대로 고정)과 다르다: 이건 제안이다.
+         * 배치 미리보기가 빈 시간 안·겹침 없음·지금보다 충분히 뒤인지 검사해 통과하면 그 시각을 쓰고, 아니면 배치기가 옮긴다.
+         * 길이는 expectedMinutes다. null이면 예전처럼 배치기가 시각을 정한다.
+         */
+        LocalDateTime suggestedStartAt,
+        /** 그 시각을 고른 이유 한 줄(모델 문장). 저장만 하고 화면에는 기본으로 보이지 않는다. */
+        String timeReason
 ) {
+
+    /** 계획 AI의 시각 제안 없이 만드는 경로(기간 계획 외 전부). */
+    public ProposalItem(
+            String title, String description, Integer expectedMinutes, String priority,
+            PlacementType placementType, LocalTime startTime, LocalTime endTime,
+            LocalDate earliestStartDate, LocalDate deadlineDate,
+            LocalDateTime fixedStartAt, LocalDateTime fixedEndAt, Long courseId, LocalDateTime deadlineAt,
+            Long topicId, ActionType actionType, String doneCriteria, DoneCriteriaSource doneCriteriaSource,
+            String sourceLocator, String deadlineSource
+    ) {
+        this(title, description, expectedMinutes, priority, placementType, startTime, endTime,
+                earliestStartDate, deadlineDate, fixedStartAt, fixedEndAt, courseId, deadlineAt, topicId,
+                actionType, doneCriteria, doneCriteriaSource, sourceLocator, deadlineSource, null, null);
+    }
 
     /**
      * deadlineAt·topicId 없이 만드는 기존 경로. 필드를 뒤에 붙이고 이 생성자를 남긴 것은

@@ -109,6 +109,101 @@ class SchedulePreviewServiceTest {
                 .build();
     }
 
+    /** 계획 AI가 시각을 정한 후보(2026-11-28). */
+    private AiProposalItem suggestedItem(long id, String title, int minutes, String suggestedStartAt, String why) {
+        String json = """
+                {"title":"%s","description":null,"expectedMinutes":%d,"priority":"SHOULD",
+                "targetDate":"2026-08-10","placementType":"UNSCHEDULED",
+                "scheduledStartAt":null,"scheduledEndAt":null,
+                "earliestStartDate":"2026-08-10","deadlineDate":"2026-08-20",
+                "suggestedStartAt":"%s","timeReason":"%s"}
+                """.formatted(title, minutes, suggestedStartAt, why);
+        return AiProposalItem.builder()
+                .proposalItemId(id).proposalId(PROPOSAL_ID).userId(USER_ID)
+                .itemType(AiProposalItemType.EXECUTION_ITEM)
+                .originalPayload(json)
+                .status(AiProposalItemStatus.PROPOSED)
+                .build();
+    }
+
+    @Test
+    void AI가_정한_시각은_검사를_통과하면_그대로_쓰고_걸리면_배치기가_옮긴다() {
+        when(aiProposalMapper.findByIdAndUserIdForUpdate(PROPOSAL_ID, USER_ID)).thenReturn(proposal());
+        // 화 19:00~20:00 약속. AI가 그 시각에 놓은 항목은 걸리고, 수 20:00 항목은 통과한다.
+        when(commitmentService.findOverlapping(any(), any(), any()))
+                .thenReturn(List.of(Commitment.builder()
+                        .commitmentId(71L).userId(USER_ID).title("약속")
+                        .startAt(TODAY.plusDays(1).atTime(19, 0)).endAt(TODAY.plusDays(1).atTime(20, 0))
+                        .build()));
+        when(aiProposalItemMapper.findByProposalIdAndUserId(PROPOSAL_ID, USER_ID)).thenReturn(List.of(
+                suggestedItem(1L, "수 저녁 회상", 50, "2026-08-12T20:00:00", "수업 끝난 날 저녁"),
+                suggestedItem(2L, "약속과 겹침", 40, "2026-08-11T19:15:00", "?"),
+                suggestedItem(3L, "같은 자리 두 번째", 30, "2026-08-12T20:10:00", "?")));
+        when(executionItemMapper.findTimeFixedByUserIdAndDateRange(any(), any(), any())).thenReturn(List.of());
+
+        SchedulePreviewResponse response = service.computePreview(USER_ID, PROPOSAL_ID,
+                SchedulePreviewRequest.builder().horizonStart(TODAY).horizonEnd(TODAY.plusDays(6)).build());
+
+        var byId = new java.util.HashMap<Long, com.jungwoo.project.memo.scheduling.dto.PlacedItemDto>();
+        response.getPlacedItems().forEach(p -> byId.put(p.getProposalItemId(), p));
+        assertThat(byId.get(1L).getScheduledStartAt()).isEqualTo(java.time.LocalDateTime.of(2026, 8, 12, 20, 0));
+        assertThat(byId.get(1L).getScheduledEndAt()).isEqualTo(java.time.LocalDateTime.of(2026, 8, 12, 20, 50));
+        assertThat(byId.get(1L).getReason()).isEqualTo("수업 끝난 날 저녁");
+        // 걸린 항목은 버리지 않고 배치기가 다른 자리에 놓는다
+        assertThat(byId.get(2L)).isNotNull();
+        assertThat(byId.get(2L).getScheduledStartAt()).isNotEqualTo(java.time.LocalDateTime.of(2026, 8, 11, 19, 15));
+        assertThat(byId.get(3L)).isNotNull();
+        assertThat(byId.get(3L).getScheduledStartAt()).isNotEqualTo(java.time.LocalDateTime.of(2026, 8, 12, 20, 10));
+        assertThat(response.getUnplacedItems()).isEmpty();
+        // 놓인 것끼리 겹치지 않는다
+        var sorted = response.getPlacedItems().stream()
+                .sorted(java.util.Comparator.comparing(com.jungwoo.project.memo.scheduling.dto.PlacedItemDto::getScheduledStartAt)).toList();
+        for (int i = 1; i < sorted.size(); i++) {
+            assertThat(sorted.get(i).getScheduledStartAt()).isAfterOrEqualTo(sorted.get(i - 1).getScheduledEndAt());
+        }
+    }
+
+    @Test
+    void AI가_시각을_정한_초안은_7일을_넘어도_계획_기간_끝까지_본다() {
+        AiProposal plan = proposal();
+        plan.setPlanStartDate(TODAY);
+        plan.setPlanEndDate(TODAY.plusDays(8));
+        when(aiProposalMapper.findByIdAndUserIdForUpdate(PROPOSAL_ID, USER_ID)).thenReturn(plan);
+        when(aiProposalItemMapper.findByProposalIdAndUserId(PROPOSAL_ID, USER_ID)).thenReturn(List.of(
+                suggestedItem(1L, "9일째 오전 정리", 60, "2026-08-18T10:00:00", "기간 마지막 날 오전")));
+        when(executionItemMapper.findTimeFixedByUserIdAndDateRange(any(), any(), any())).thenReturn(List.of());
+
+        SchedulePreviewResponse response = service.computePreview(USER_ID, PROPOSAL_ID, SchedulePreviewRequest.builder().build());
+
+        assertThat(response.getUnplacedItems()).isEmpty();
+        assertThat(response.getPlacedItems()).singleElement()
+                .satisfies(p -> assertThat(p.getScheduledStartAt()).isEqualTo(java.time.LocalDateTime.of(2026, 8, 18, 10, 0)));
+    }
+
+    @Test
+    void AI_시각_검사는_지금_범위_빈시간_겹침_마감만_본다() {
+        var now = java.time.LocalDateTime.of(2026, 8, 10, 18, 23);
+        var win = List.of(new com.jungwoo.project.memo.scheduling.domain.AvailabilityWindow(
+                java.time.LocalDateTime.of(2026, 8, 10, 18, 23), java.time.LocalDateTime.of(2026, 8, 11, 0, 0),
+                null, null, null));
+        List<BusyWindow> busy = List.of(new BusyWindow(java.time.LocalDateTime.of(2026, 8, 10, 21, 0),
+                java.time.LocalDateTime.of(2026, 8, 10, 22, 0), "약속"));
+        java.util.function.BiFunction<Integer, Integer, String> check = (h, m) -> SchedulePreviewService.suggestedSlotProblem(
+                java.time.LocalDateTime.of(2026, 8, 10, h, m), java.time.LocalDateTime.of(2026, 8, 10, h, m).plusMinutes(45),
+                now, TODAY, TODAY, win, busy, null, null);
+
+        assertThat(check.apply(19, 0)).isNull();
+        assertThat(check.apply(18, 30)).isEqualTo("지금과 너무 가깝거나 지남");
+        assertThat(check.apply(20, 30)).isEqualTo("다른 일정과 겹침");
+        assertThat(check.apply(23, 30)).isEqualTo("빈 시간 밖");
+        assertThat(SchedulePreviewService.suggestedSlotProblem(java.time.LocalDateTime.of(2026, 8, 12, 19, 0),
+                java.time.LocalDateTime.of(2026, 8, 12, 19, 45), now, TODAY, TODAY, win, busy, null, null))
+                .isEqualTo("미리보기 범위 밖");
+        assertThat(SchedulePreviewService.suggestedSlotProblem(java.time.LocalDateTime.of(2026, 8, 10, 19, 0),
+                java.time.LocalDateTime.of(2026, 8, 10, 19, 45), now, TODAY, TODAY, win, busy, null,
+                java.time.LocalDateTime.of(2026, 8, 10, 19, 30))).isEqualTo("마감 뒤");
+    }
+
     @Test
     void computePreview_deniesAccess_whenProposalNotOwnedByCurrentUser() {
         // 계산 경로는 제안 행을 잠그고 읽는다(같은 초안의 동시 미리보기를 직렬화하기 위해).

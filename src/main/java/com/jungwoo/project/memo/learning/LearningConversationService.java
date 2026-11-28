@@ -52,6 +52,17 @@ public class LearningConversationService {
     @Value("${spring.ai.openai.chat.model:gpt-5.6-luna}")
     private String modelName = "gpt-5.6-luna";
 
+    /**
+     * 공부할 때 쓰는 AI의 모델(2026-11-28: sol). 비어 있으면 전역 모델 — 그때는 모델을 고르지 않는 예전 호출 그대로 부른다.
+     * 사용량 기록에는 실제로 부른 모델을 남긴다.
+     */
+    @Value("${ai.learning.model:}")
+    private String learningModel = "";
+
+    private String effectiveModel() {
+        return learningModel == null || learningModel.isBlank() ? modelName : learningModel;
+    }
+
     @Value("${ai.learning.max-completion-tokens:2000}")
     private int maxCompletionTokens = 2000;
 
@@ -119,7 +130,9 @@ public class LearningConversationService {
         AtomicReference<Usage> lastUsage = new AtomicReference<>();
         StringBuilder replyBuilder = new StringBuilder();
         try {
-            aiConsultationClient.streamTurn(SYSTEM_PROMPT, userPrompt, maxCompletionTokens)
+            (learningModel == null || learningModel.isBlank()
+                    ? aiConsultationClient.streamTurn(SYSTEM_PROMPT, userPrompt, maxCompletionTokens)
+                    : aiConsultationClient.streamTurn(SYSTEM_PROMPT, userPrompt, maxCompletionTokens, learningModel))
                     .timeout(Duration.ofSeconds(requestTimeoutSeconds))
                     .doOnNext(chatResponse -> {
                         replyBuilder.append(AiChatResponseUtils.extractText(chatResponse));
@@ -179,7 +192,7 @@ public class LearningConversationService {
 
     private void recordUsage(Long userId, Long conversationId, Long requestMessageId, Usage usage,
                               UsageResultStatus resultStatus, String errorCode) {
-        aiUsageLimitService.record(userId, conversationId, requestMessageId, modelName,
+        aiUsageLimitService.record(userId, conversationId, requestMessageId, effectiveModel(),
                 AiChatResponseUtils.safeTokenCount(usage, true), null,
                 AiChatResponseUtils.safeTokenCount(usage, false), resultStatus, errorCode,
                 FEATURE, null, java.util.UUID.randomUUID().toString(), null);

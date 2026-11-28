@@ -153,17 +153,26 @@ public final class PlanResultNormalizer {
                 totalUnknown++;
             }
 
+            /*
+             * (2026-11-28) 모델이 날짜와 시각을 함께 정했으면 그 시각은 "제안"으로 싣는다. 항목은 UNSCHEDULED로 남기고
+             * 배치 미리보기가 검사해 통과하면 그 시각을 쓴다. 걸리면 배치기가 옮기는데, 모델이 고른 날부터 기간 끝 사이에서다 —
+             * 기간 첫날로 되돌리면 첫날에 몰리던 예전 문제가 걸린 항목에서 다시 생긴다.
+             * 날짜만 있는 항목(“매일 15분”의 각 날짜)은 예전처럼 그날로 묶는다.
+             */
+            LocalDateTime suggestedStart = suggestedStartOf(scheduled, raw.startTime());
+            boolean dateOnly = scheduled != null && suggestedStart == null;
             items.add(new ProposalItem(
                     itemTitle, description, raw.expectedMinutes(), normalizePriority(raw.priority()),
-                    scheduled != null ? PlacementType.DATE_ONLY : PlacementType.UNSCHEDULED,
+                    dateOnly ? PlacementType.DATE_ONLY : PlacementType.UNSCHEDULED,
                     null, null,
                     scheduled != null ? scheduled : start,
-                    deadline.date != null ? deadline.date : (scheduled != null ? scheduled : end),
+                    deadline.date != null ? deadline.date : (dateOnly ? scheduled : end),
                     null, null,
                     resolveItemCourseId(raw.courseId(), allowedCourseIds, soleCourseId),
                     deadline.at, topicId, parseAction(raw.actionType()), doneCriteria,
                     doneSource, null,
-                    deadline.at == null && deadline.date == null ? null : deadline.source));
+                    deadline.at == null && deadline.date == null ? null : deadline.source,
+                    suggestedStart, suggestedStart == null ? null : cut(blankToNull(raw.timeReason()), MAX_TEXT)));
 
             List<String> estimates = aiEstimates(raw, scheduled, deadline);
             Long itemCourseId = resolveItemCourseId(raw.courseId(), allowedCourseIds, soleCourseId);
@@ -659,6 +668,26 @@ public final class PlanResultNormalizer {
             return raw;
         }
         return soleCourseId;
+    }
+
+    /**
+     * 모델이 낸 날짜(이미 기간 안으로 확인된 값)와 "HH:mm"을 합친다. 시각을 읽을 수 없으면 null — 그 항목은 시각 제안 없이
+     * 예전처럼 다룬다. 빈 시간·겹침·지금 시각 검사는 여기서 하지 않는다(그건 가용 시간을 아는 배치 미리보기의 일이다).
+     */
+    static LocalDateTime suggestedStartOf(LocalDate scheduled, String startTime) {
+        if (scheduled == null || startTime == null || startTime.isBlank()) {
+            return null;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^\\s*(\\d{1,2}):(\\d{2})\\s*$").matcher(startTime);
+        if (!m.matches()) {
+            return null;
+        }
+        int h = Integer.parseInt(m.group(1));
+        int min = Integer.parseInt(m.group(2));
+        if (h > 23 || min > 59) {
+            return null;
+        }
+        return scheduled.atTime(h, min);
     }
 
     static LocalDate parseDateInRange(String raw, LocalDate start, LocalDate end) {

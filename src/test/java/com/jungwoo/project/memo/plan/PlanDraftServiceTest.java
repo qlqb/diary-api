@@ -352,7 +352,7 @@ class PlanDraftServiceTest {
         verify(aiConsultationClient).streamTurn(org.mockito.ArgumentMatchers.argThat((String s) -> !com.jungwoo.project.memo.plan.selection.PlanSelectionFixture.isSelection(s)), userPrompt.capture(), anyInt());
         assertThat(userPrompt.getValue())
                 .contains("[분량 안내]")
-                .contains("기간 전체를 빈틈없이 채우려 하지 말고");
+                .contains("이 예산 안에서 지금 가장 중요한 것부터 담아라");
     }
 
     @Test
@@ -380,9 +380,10 @@ class PlanDraftServiceTest {
         ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
         verify(aiConsultationClient).streamTurn(org.mockito.ArgumentMatchers.argThat((String s) -> !com.jungwoo.project.memo.plan.selection.PlanSelectionFixture.isSelection(s)), userPrompt.capture(), anyInt());
         assertThat(userPrompt.getValue())
-                .contains("항목은 최대 30개다. 이것은 만들어야 할 개수가 아니라 넘으면 안 되는 최대치다")
-                .contains("각 작업에 실제로 필요한 길이를 먼저 정한 다음 필요한 만큼만 만들어라")
-                .contains("15~30분짜리 짧은 항목을 넣기 위해 다른 항목을 길게 부풀리지 마라");
+                .contains("항목은 최대 30개다(넘으면 안 되는 최대치)")
+                // (2026-11-28) "적게 제안하라"는 걷어냈다 — 상한은 상한이지 줄이라는 지시가 아니다.
+                .doesNotContain("억지로 채우지 말고")
+                .doesNotContain("학습 항목에 없는 것을 지어내지 마라");
     }
 
     @Test
@@ -399,7 +400,7 @@ class PlanDraftServiceTest {
                 .contains("[이번 기간에 이미 등록된 일정]")
                 .contains("[남는 시간(추정)]")
                 .contains("합계 약 925분")
-                .contains("억지로 채우지 말고 적게 제안하라")
+                .contains("목표를 채우려고 항목 시간을 늘리지 마라")
                 .contains("시험 전까지 자료구조 위주로")
                 // 모델에게 숫자를 다시 정하라고 하지 않는다.
                 .doesNotContain("조정이 필요하면 조정하고");
@@ -571,11 +572,14 @@ class PlanDraftServiceTest {
         ArgumentCaptor<String> systemPrompt = ArgumentCaptor.forClass(String.class);
         verify(aiConsultationClient).streamTurn(org.mockito.ArgumentMatchers.argThat((String x) -> !com.jungwoo.project.memo.plan.selection.PlanSelectionFixture.isSelection(x)), any(), anyInt());
         verify(aiConsultationClient, org.mockito.Mockito.atLeastOnce()).streamTurn(systemPrompt.capture(), any(), anyInt());
-        com.jungwoo.project.memo.ai.PlanItemPromptRules.assertCarriesRules(systemPrompt.getValue());
-        // 이 경로에서 출처로 삼을 수 있는 것은 [대상 프로젝트]에 실린 것뿐이다.
+        // (2026-11-28) 계획 경로는 자기 규칙을 갖는다(PlanItemPromptRules.PLAN_PHRASES): 구체적 행동·완료 기준·정직성·시각.
+        com.jungwoo.project.memo.ai.PlanItemPromptRules.assertCarriesPlanRules(systemPrompt.getValue());
         assertThat(systemPrompt.getValue())
-                .contains("출처는 [대상 프로젝트]에 실린 학습 항목 제목과 그 옆 괄호의 위치만 쓴다")
+                .contains("courseId는 [대상 프로젝트]의 id만 쓴다")
                 .contains("\"description\": \"실제로 할 행동 1~3개 · 완료: 확인 가능한 완료 기준\"");
+        for (String removed : com.jungwoo.project.memo.ai.PlanItemPromptRules.PLAN_REMOVED_PHRASES) {
+            assertThat(systemPrompt.getValue()).as("걷어낸 생성 억제 문구: %s", removed).doesNotContain(removed);
+        }
     }
 
     /*
@@ -593,15 +597,14 @@ class PlanDraftServiceTest {
         ArgumentCaptor<String> systemPrompt = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
         verify(aiConsultationClient, org.mockito.Mockito.atLeastOnce()).streamTurn(systemPrompt.capture(), userPrompt.capture(), anyInt());
-        com.jungwoo.project.memo.ai.PlanItemPromptRules.assertCarriesDurationRules(systemPrompt.getValue());
+        // (2026-11-28) 소형 모델용 길이 참고표는 걷어냈다. 예산은 상한이지 할당량이 아니라는 것과 5~120분 범위는 그대로다.
+        assertThat(systemPrompt.getValue())
+                .contains("학습 예산은 넘기지 않는 상한이고")
+                .contains("expectedMinutes는 5~120 사이다");
         assertThat(userPrompt.getValue())
                 .contains("이 목표는 계획 예산이지 소진할 할당량이 아니다")
                 .contains("목표를 채우려고 항목 시간을 늘리지 마라")
-                // 기존 규칙은 유지한다.
-                .contains("항목을 잘게 쪼개 개수를 늘리지 마라")
                 .doesNotContain("목표 근처가 되게");
-        // 5~120분 범위 안내도 그대로다.
-        assertThat(systemPrompt.getValue()).contains("expectedMinutes는 5~120 사이여야 한다");
     }
 
     /*

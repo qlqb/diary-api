@@ -465,7 +465,10 @@ public class AiProposalService {
                     placementType, scheduledStartAt, scheduledEndAt, earliestStartDate, deadlineDate,
                     item.courseId(), deadlineAt, item.topicId(), item.actionType(), item.doneCriteria(),
                     item.doneCriteriaSource(), item.sourceLocator(),
-                    deadlineAt == null && deadlineDate == null ? null : item.deadlineSource()));
+                    deadlineAt == null && deadlineDate == null ? null : item.deadlineSource(),
+                    // 계획 AI의 시각 제안은 UNSCHEDULED 후보에만 의미가 있다(고정·날짜만 항목은 이미 자리가 있다).
+                    placementType == PlacementType.UNSCHEDULED ? item.suggestedStartAt() : null,
+                    placementType == PlacementType.UNSCHEDULED ? item.timeReason() : null));
         }
         return result;
     }

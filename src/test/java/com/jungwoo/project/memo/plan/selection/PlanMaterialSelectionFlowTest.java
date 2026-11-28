@@ -453,7 +453,7 @@ class PlanMaterialSelectionFlowTest {
 
         String system = f.calls.stream().filter(c -> !PlanSelectionFixture.isSelection(c[0])).findFirst().orElseThrow()[0];
         assertThat(system).contains("과제 제출·과제 수행 자체를 항목으로 만들거나 시간을 잡는 것은 [사용자 지시]가 요청했을 때만 한다")
-                .contains("마감이 있다는 사실만으로 과제 작업 시간을 넣지 않는다");
+                .contains("사실만으로 과제 작업 시간을 넣지 않는다");
         assertThat(f.planPrompt()).contains("과제: 과제 3 해시 구현 · 마감 2026-09-18(원문에 명시)");
         // 서버는 과제를 항목으로 만들지 않는다 — 항목은 모델이 낸 것뿐이고 날짜도 모델이 정하지 않았으면 비어 있다.
         assertThat(generated.items()).hasSize(1);
@@ -471,7 +471,7 @@ class PlanMaterialSelectionFlowTest {
         f.generate("개념부터 이해하고 싶어");
 
         String system = f.calls.stream().filter(c -> !PlanSelectionFixture.isSelection(c[0])).findFirst().orElseThrow()[0];
-        assertThat(system).contains("\"미완료 과제의 항목\"은 과제 자체다");
+        assertThat(system).contains("\"미완료 과제의 항목\"은").contains("과제 자체다");
         assertThat(f.planPrompt()).contains("로그인 화면 프로토타입 제출 (p.1) · ← 첫 미학습 · 미완료 과제의 항목");
     }
 
