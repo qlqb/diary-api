@@ -30,9 +30,12 @@ class DraftTurnResolverTest {
             + "\"proposalItems\":[],\"missingInformation\":[],\"unavailableWindows\":[],\"contextChanges\":[],"
             + "\"scheduleSuggestions\":[]";
 
-    /** #1 첫 문장: create 2개 → 같은 그룹, ROUTINE anchor는 서버 규칙으로 확인 필요, SCHEDULE만 PROPOSE + 질문 한 줄. */
+    /**
+     * #1 첫 문장: create 2개 → 같은 그룹, ROUTINE anchor는 서버 규칙으로 '확인 필요' 표시.
+     * (2026-11-28) 확인 필요만 남은 draft도 묻지 않고 함께 제안한다 — 추정 값은 "확인 없이 넣은 값"으로 밝힌다.
+     */
     @Test
-    void firstUtterance_createsTwoDrafts_proposesScheduleOnly_andAsksAboutRoutine() {
+    void firstUtterance_createsTwoDrafts_proposesBoth_withoutAskingToConfirm() {
         AiTurnStructured s = structured("{" + BASE + ",\"routing\":{\"targets\":[],\"create\":["
                 + "{\"draftType\":\"CREATE_ROUTINE\",\"label\":\"수업 전 이동 루틴\",\"sameGroupAs\":null},"
                 + "{\"draftType\":\"CREATE_SCHEDULE\",\"label\":\"근무 전 이동 블록\",\"sameGroupAs\":\"new-0\"}]},"
@@ -61,14 +64,11 @@ class DraftTurnResolverTest {
         assertThat(schedule.getFields().get(DraftSlotRegistry.DATE_RANGE).source()).isEqualTo(FieldSource.DEFAULT);
 
         assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.PROPOSE);
-        assertThat(out.proposeDrafts()).containsExactly(schedule);
-        assertThat(routine.getStatus()).isEqualTo(DraftStatus.OPEN);
-        // mixed 지원: 서버 문구 끝에 ROUTINE 확인 질문, ROUTINE ask_count=1
-        assertThat(out.askDraft()).isSameAs(routine);
-        assertThat(routine.getAskCount()).isEqualTo(1);
-        assertThat(schedule.getAskCount()).isZero();
-        assertThat(out.serverReply()).contains("근무 전 이동 블록 후보 2건").endsWith("첫 수업 전만요?");
-        assertThat(out.quickReplies()).isEqualTo(DraftTurnResolver.ANCHOR_CONFIRM_QUICK_REPLIES);
+        assertThat(out.proposeDrafts()).containsExactlyInAnyOrder(routine, schedule);
+        assertThat(out.askDraft()).isNull();
+        assertThat(routine.getAskCount()).isZero();
+        assertThat(out.serverReply()).contains("근무 전 이동 블록 후보 2건").contains("확인 없이 넣은 값")
+                .doesNotContain("첫 수업 전만요?");
     }
 
     /** #2 "매일 수업 첫시간에만": anchor USER → 확인 해제 → 종강일 있으면 READY→PROPOSE, 없으면 NEEDS_INPUT. */
@@ -132,9 +132,8 @@ class DraftTurnResolverTest {
         assertThat(d.getFields().get(DraftSlotRegistry.ANCHOR).asText()).isEqualTo(DraftSlotRegistry.ANCHOR_FIRST_CLASS_OF_DAY);
         assertThat(d.getMissingRequired()).isEmpty();
         assertThat(d.readiness()).isEqualTo(DraftReadiness.NEEDS_CONFIRM);
-        assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.ASK);
-        // 모델 reply가 질문이라 그대로 쓴다(serverReply 없음)
-        assertThat(out.serverReply()).isNull();
+        // (2026-11-28) 확인만 남았으면 묻지 않고 제안한다.
+        assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.PROPOSE);
     }
 
     /** #5 (가장 중요) PERIOD_PLAN draft에서 "그냥 루틴만 만들어줘" → RETYPE → intensity가 사라진다(모델이 CLEAR를 안 냈어도). */
@@ -155,7 +154,7 @@ class DraftTurnResolverTest {
         // 새 타입에도 있는 startDate/endDate(USER)는 살아남는다.
         assertThat(d.getFields().get(DraftSlotRegistry.START_DATE).source()).isEqualTo(FieldSource.USER);
         assertThat(d.getMissingRequired()).isEmpty();
-        assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.ASK);
+        assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.PROPOSE);
     }
 
     /** #6 userTriggered + NEEDS_CONFIRM 1개 → PROPOSE, assumedFields=anchor, fieldNotes=DB/SYSTEM. 정상 READY는 assumed 비어 있음. */
@@ -208,34 +207,25 @@ class DraftTurnResolverTest {
         assertThat(byRef(out, "31").getAskCount()).isEqualTo(1);
     }
 
-    /** #8 NEEDS_CONFIRM ask_count=3 → READY 승격. NEEDS_INPUT은 승격 없음. 두 NEEDS_CONFIRM이면 #31만 질문받고 #32는 0. */
+    /**
+     * #8 (2026-11-28) 확인만 남은 draft(NEEDS_CONFIRM)는 첫 턴부터 제안한다 — 예전에는 세 번 묻고 나서야 승격했다(대화 2181:
+     * "시작일을 2026-11-28로 하면 될까요?" ×3). 값이 아예 없는 NEEDS_INPUT은 여전히 묻는다.
+     */
     @Test
-    void askLimit_promotesOnlyNeedsConfirm_andCountsOnlyAskedDraft() {
+    void needsConfirm_isProposedRightAway_needsInputStillAsks() {
         AiTurnStructured both = structured("{" + BASE + ",\"routing\":{\"targets\":[31,32],\"create\":[]},\"draftOps\":[],"
                 + "\"actionHint\":\"ASK\",\"userTriggered\":false}");
         DraftState a = openRoutine(31, T0, false);
         DraftState b = openRoutine(32, T0.plusMinutes(1), false);
         b.setLabel("두 번째 루틴");
-        for (int turn = 0; turn < 3; turn++) {
-            DraftTurnResolver.Outcome out = DraftTurnResolver.resolve(input(List.of(a, b), both, "첫 수업 전만요?", false, facts()));
-            assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.ASK);
-            assertThat(out.askDraft()).isSameAs(a);
-        }
-        assertThat(a.getAskCount()).isEqualTo(3);
-        assertThat(b.getAskCount()).isZero();
+        DraftTurnResolver.Outcome out = DraftTurnResolver.resolve(input(List.of(a, b), both, "네", false, facts()));
+        assertThat(out.action()).isEqualTo(DraftTurnResolver.Action.PROPOSE);
+        assertThat(out.proposeDrafts()).containsExactlyInAnyOrder(a, b);
+        assertThat(out.askDraft()).isNull();
+        assertThat(a.getAskCount()).isZero();
 
-        // 4번째: #31은 ask_count 3으로 READY 승격 → PROPOSE(가정 표시), #32가 이제 질문 대상
-        DraftTurnResolver.Outcome promoted = DraftTurnResolver.resolve(input(List.of(a, b), both, "첫 수업 전만요?", false, facts()));
-        assertThat(promoted.action()).isEqualTo(DraftTurnResolver.Action.PROPOSE);
-        assertThat(promoted.proposeDrafts()).containsExactly(a);
-        assertThat(promoted.askDraft()).isSameAs(b);
-        assertThat(b.getAskCount()).isEqualTo(1);
-        assertThat(promoted.notes()).anyMatch(n -> n.contains("ask_count 상한"));
-
-        // NEEDS_INPUT은 ask_count와 무관하게 승격하지 않는다
         DraftState noDuration = openRoutine(33, T0, true);
         noDuration.getFields().remove(DraftSlotRegistry.DURATION_MINUTES);
-        noDuration.setAskCount(3);
         AiTurnStructured one = structured("{" + BASE + ",\"routing\":{\"targets\":[33],\"create\":[]},\"draftOps\":[],"
                 + "\"actionHint\":\"ASK\",\"userTriggered\":false}");
         DraftTurnResolver.Outcome stillAsk = DraftTurnResolver.resolve(input(List.of(noDuration), one, "몇 분?", true, facts()));

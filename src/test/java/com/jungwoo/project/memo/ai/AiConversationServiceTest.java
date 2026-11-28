@@ -183,9 +183,8 @@ class AiConversationServiceTest {
         assertThat(userPrompt).contains("[요청 모드]");
         assertThat(userPrompt).contains("AUTO");
         assertThat(userPrompt).contains("PROPOSAL_READY");
-        // 핵심 정보가 부족하면 OFFER보다 ASK_CLARIFICATION을 먼저 고려하라는 판단 기준도
-        // AUTO 모드 블록에서부터 강조된다(성급한 OFFER_PROPOSAL 회귀 방지).
-        assertThat(userPrompt).contains("ASK_CLARIFICATION을 먼저 고려한다");
+        // (2026-11-28) AUTO 모드는 OFFER가 기본이고, 계획을 아예 만들 수 없을 때만 묻는다.
+        assertThat(userPrompt).contains("OFFER_PROPOSAL이 기본이다").doesNotContain("ASK_CLARIFICATION을 먼저 고려한다");
     }
 
     @Test
@@ -513,7 +512,7 @@ class AiConversationServiceTest {
     }
 
     @Test
-    void auto_decisionContractViolation_chatWithClarifyingQuestion_fails() {
+    void auto_decisionContractViolation_chatWithClarifyingQuestion_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         // decision=CHAT인데 clarifyingQuestion이 채워져 있는 모순 — 조용히 고쳐 쓰지 않고
         // 기존 실패 lifecycle로 처리한다(원칙 7의 일반 규칙, PROPOSAL_READY만 예외).
@@ -522,13 +521,15 @@ class AiConversationServiceTest {
                 + "\"proposalItems\":[],\"unavailableWindows\":[]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), request("아무 말", "k-auto-contract-violation"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
-        verify(aiTurnLifecycleService).completeTurnFailure(CONVERSATION_ID, USER_ID, REQUEST_MESSAGE_ID);
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     // ===== decision별 허용 필드 완전 검증 — CHAT/ASK_CLARIFICATION은 기간·unavailableWindows를
@@ -537,55 +538,64 @@ class AiConversationServiceTest {
     // 서버가 잡는다. =====
 
     @Test
-    void auto_chatWithPeriod_violatesContract_fails() {
+    void auto_chatWithPeriod_violatesContract_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         String raw = "음.\n<<<AI_STRUCTURED>>>\n"
                 + "{\"decision\":\"CHAT\",\"periodStartDate\":\"2026-08-10\",\"periodEndDate\":\"2026-08-16\","
                 + "\"proposalItems\":[]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), request("아무 말", "k-chat-period"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void auto_chatWithUnavailableWindows_violatesContract_fails() {
+    void auto_chatWithUnavailableWindows_violatesContract_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         String raw = "음.\n<<<AI_STRUCTURED>>>\n"
                 + "{\"decision\":\"CHAT\",\"unavailableWindows\":[{\"date\":\"2026-08-10\","
                 + "\"startTime\":\"17:00\",\"endTime\":\"23:00\",\"reason\":\"알바\"}],\"proposalItems\":[]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), request("아무 말", "k-chat-windows"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void auto_askClarificationWithPeriod_violatesContract_fails() {
+    void auto_askClarificationWithPeriod_violatesContract_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         String raw = "확인할게.\n<<<AI_STRUCTURED>>>\n"
                 + "{\"decision\":\"ASK_CLARIFICATION\",\"clarifyingQuestion\":\"언제가 좋아요?\","
                 + "\"periodStartDate\":\"2026-08-10\",\"periodEndDate\":\"2026-08-10\",\"proposalItems\":[]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), request("아무 말", "k-ask-period"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void auto_askClarificationWithUnavailableWindows_violatesContract_fails() {
+    void auto_askClarificationWithUnavailableWindows_violatesContract_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         String raw = "확인할게.\n<<<AI_STRUCTURED>>>\n"
                 + "{\"decision\":\"ASK_CLARIFICATION\",\"clarifyingQuestion\":\"언제가 좋아요?\","
@@ -593,16 +603,19 @@ class AiConversationServiceTest {
                 + "\"reason\":\"알바\"}],\"proposalItems\":[]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), request("아무 말", "k-ask-windows"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void auto_offerProposalWithoutPeriod_violatesContract_fails() {
+    void auto_offerProposalWithoutPeriod_violatesContract_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         // OFFER는 "이 기간으로 만들까요?"라는 뜻이라 기간 없이 성립하지 않는다. 기간이 아직
         // 모호하면 모델은 ASK_CLARIFICATION으로 실제 날짜를 보여주며 되물었어야 한다.
@@ -611,16 +624,19 @@ class AiConversationServiceTest {
                 + "\"periodEndDate\":null,\"proposalItems\":[]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), request("정보 다 줬어", "k-offer-period"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void auto_offerProposalWithOnlyStartDate_violatesContract_fails() {
+    void auto_offerProposalWithOnlyStartDate_violatesContract_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         // 시작만 있고 끝이 없는 기간은 기간이 아니다 — 한쪽만 채운 출력도 계약 위반이다.
         String raw = "좋아 보여.\n<<<AI_STRUCTURED>>>\n"
@@ -628,16 +644,19 @@ class AiConversationServiceTest {
                 + "\"periodEndDate\":null,\"proposalItems\":[]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), request("정보 다 줬어", "k-offer-half-period"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void auto_offerProposalWithUnavailableWindows_violatesContract_fails() {
+    void auto_offerProposalWithUnavailableWindows_violatesContract_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         String raw = "좋아 보여.\n<<<AI_STRUCTURED>>>\n"
                 + "{\"decision\":\"OFFER_PROPOSAL\",\"periodStartDate\":\"2026-08-05\","
@@ -645,12 +664,15 @@ class AiConversationServiceTest {
                 + "\"startTime\":\"17:00\",\"endTime\":\"23:00\",\"reason\":\"알바\"}],\"proposalItems\":[]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), request("정보 다 줬어", "k-offer-windows"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     // ===== 기간 계획: 진입 탭이 아니라 의도가 경로를 정한다 =====
@@ -999,53 +1021,62 @@ class AiConversationServiceTest {
     }
 
     @Test
-    void createProposal_decisionChat_fails() {
+    void createProposal_decisionChat_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         String raw = "그냥 대화로만 답할게.\n<<<AI_STRUCTURED>>>\n"
                 + "{\"decision\":\"CHAT\",\"proposalItems\":[]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), createProposalRequest("cp5"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void createProposal_decisionOfferProposal_fails() {
+    void createProposal_decisionOfferProposal_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         // 이미 사용자가 생성을 요청했다 — 다시 OFFER_PROPOSAL로 답하면 계약 위반이다.
         String raw = "먼저 물어볼게.\n<<<AI_STRUCTURED>>>\n"
                 + "{\"decision\":\"OFFER_PROPOSAL\",\"proposalItems\":[]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), createProposalRequest("cp6"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void createProposal_proposalReadyWithEmptyItems_fails() {
+    void createProposal_proposalReadyWithEmptyItems_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         String raw = "초안을 만들어봤어.\n<<<AI_STRUCTURED>>>\n"
                 + "{\"decision\":\"PROPOSAL_READY\",\"proposalItems\":[]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), createProposalRequest("cp7"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void createProposal_proposalReadyEchoingThePeriod_violatesContract_fails() {
+    void createProposal_proposalReadyEchoingThePeriod_violatesContract_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         // 이 단계의 기간은 사용자가 OFFER 카드에서 승인한 요청값이다. 모델이 같은 값을 다시
         // 적어 보내면(설령 요청과 똑같아도) 계약 위반이다 — 두 값을 비교하는 자리를 만들지
@@ -1057,16 +1088,19 @@ class AiConversationServiceTest {
                 + "\"placementType\":\"DATE_ONLY\",\"startTime\":null,\"endTime\":null}]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), createProposalRequest("cp10"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void createProposal_askClarificationWithProposalItems_violatesContract_fails() {
+    void createProposal_askClarificationWithProposalItems_violatesContract_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         // ASK_CLARIFICATION인데 proposalItems가 있는 모순 — 조용히 고쳐 쓰지 않고 실패시킨다.
         String raw = "확인이 더 필요해.\n<<<AI_STRUCTURED>>>\n"
@@ -1076,18 +1110,21 @@ class AiConversationServiceTest {
                 + "\"placementType\":\"DATE_ONLY\",\"startTime\":null,\"endTime\":null}]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), createProposalRequest("cp11"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     // ===== PROPOSAL_READY 필수 필드(reply 빈 값 금지) =====
 
     @Test
-    void createProposal_proposalReadyWithEmptyReply_fails() {
+    void createProposal_proposalReadyWithEmptyReply_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         // CREATE_PROPOSAL은 실제로 PROPOSAL을 저장하고 그 reply를 assistant 메시지로 남긴다 —
         // 구조화 데이터가 정상이어도 reply가 비어 있으면 빈 문장으로 저장되는 것을 막는다.
@@ -1097,14 +1134,16 @@ class AiConversationServiceTest {
                 + "\"placementType\":\"DATE_ONLY\",\"startTime\":null,\"endTime\":null}]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), createProposalRequest("cp13"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
         assertThat(sink.proposalReady).isNull();
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
-        verify(aiTurnLifecycleService).completeTurnFailure(CONVERSATION_ID, USER_ID, REQUEST_MESSAGE_ID);
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1327,7 +1366,7 @@ class AiConversationServiceTest {
     // --- 후보/조정 날짜는 확정 기간 밖으로 나갈 수 없다(양방향) ---
 
     @Test
-    void createProposal_itemDeadlineAfterPeriodEnd_violatesContract_notClamped() {
+    void createProposal_itemDeadlineAfterPeriodEnd_violatesContract_isSalvaged() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         // 확정 기간은 오늘 하루인데 UNSCHEDULED 항목의 deadlineDate가 일주일 뒤다 —
         // 오늘로 조용히 클램프하지 않고 계약 위반으로 실패시킨다.
@@ -1338,13 +1377,16 @@ class AiConversationServiceTest {
                 + "\"earliestStartDate\":\"2026-08-05\",\"deadlineDate\":\"2026-08-12\"}]}";
         when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
 
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(201L), null, List.of(), List.of()));
         RecordingSink sink = new RecordingSink();
         Disposable d = service.streamAndComplete(preparedTurn(), createProposalRequest("k-scope-1"), sink);
         awaitTerminal(sink, d);
 
-        assertThat(sink.errorCode).isEqualTo(ErrorCode.AI_GENERATION_FAILED);
+                // (2026-11-28) 모델 출력이 조금 어긋나도 턴 전체를 실패시키지 않는다 — 필요한 필드만 쓰고 나머지는 버리거나 고친다.
+        assertThat(sink.errorCode).isNull();
         assertThat(sink.proposalReady).isNull();
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(aiTurnLifecycleService).completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1888,7 +1930,7 @@ class AiConversationServiceTest {
     }
 
     @Test
-    void createProposal_withContextChanges_failsTurn_contextChangesForcedEmptyOnly() {
+    void createProposal_withContextChanges_isSalvagedTurn_contextChangesForcedEmptyOnly() {
         when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
         String raw = "초안이에요.\n<<<AI_STRUCTURED>>>\n"
                 + "{\"decision\":\"PROPOSAL_READY\",\"proposalItems\":["
@@ -1903,7 +1945,7 @@ class AiConversationServiceTest {
         awaitTerminal(sink, d);
 
         assertThat(sink.errorCode).isNotNull();
-        verify(aiTurnLifecycleService, never()).completeTurnSuccess(
+        verify(aiTurnLifecycleService).completeTurnSuccess(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -2185,17 +2227,18 @@ class AiConversationServiceTest {
         verify(aiTurnLifecycleService).completeTurnSuccess(eq(CONVERSATION_ID), eq(USER_ID), eq(REQUEST_MESSAGE_ID),
                 replyCaptor.capture(), eq(AiResponseType.CHAT), any(), any(), any(), any(), any(),
                 modelSuggestions.capture(), commitCaptor.capture());
-        // 서버 문구: SCHEDULE 후보 1건 + 남은 ROUTINE 확인 질문 한 줄(mixed)
-        assertThat(replyCaptor.getValue()).contains("근무 전 이동 블록 후보 1건").endsWith("첫 수업 전만요?");
+        // (2026-11-28) 확인만 남은 루틴도 묻지 않고 함께 제안한다. 추정한 기준은 "확인 없이 넣은 값"으로 밝힌다.
+        assertThat(replyCaptor.getValue()).contains("근무 전 이동 블록 후보 1건").contains("수업 전 이동 루틴 후보 1건")
+                .contains("확인 없이 넣은 값이 있어요").doesNotContain("첫 수업 전만요?");
         assertThat(modelSuggestions.getValue()).isEmpty();
         var outcome = commitCaptor.getValue().outcome();
         assertThat(outcome.action()).isEqualTo(com.jungwoo.project.memo.ai.draft.DraftTurnResolver.Action.PROPOSE);
         assertThat(outcome.drafts()).hasSize(2);
-        assertThat(outcome.proposeDrafts()).hasSize(1);
-        assertThat(outcome.proposeDrafts().get(0).getType()).isEqualTo(com.jungwoo.project.memo.ai.draft.DraftType.CREATE_SCHEDULE);
-        assertThat(outcome.askDraft().getType()).isEqualTo(com.jungwoo.project.memo.ai.draft.DraftType.CREATE_ROUTINE);
-        assertThat(outcome.askDraft().getAskCount()).isEqualTo(1);
-        assertThat(sink.completed.quickReplies()).containsExactly("첫 수업 전만", "수업 전마다");
+        assertThat(outcome.proposeDrafts()).extracting(com.jungwoo.project.memo.ai.draft.DraftState::getType)
+                .containsExactlyInAnyOrder(com.jungwoo.project.memo.ai.draft.DraftType.CREATE_SCHEDULE,
+                        com.jungwoo.project.memo.ai.draft.DraftType.CREATE_ROUTINE);
+        assertThat(outcome.askDraft()).isNull();
+        assertThat(sink.completed.quickReplies()).isEmpty();
     }
 
     /** B-8 #12 후반: 대화 ARCHIVED → OPEN draft 전부 CANCELLED(같은 트랜잭션). */

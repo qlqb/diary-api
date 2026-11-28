@@ -119,6 +119,11 @@ public class AiConversationService {
     private static final int MESSAGES_READ_FOR_PLAN = 400;
 
     /** AUTO 요청이 OFFER로 끝날 때 서버가 직접 붙이는 고정 reply(모델의 UI 문구를 신뢰하지 않는다). */
+    /** CREATE_PROPOSAL에서 모델이 답변 문장을 비워 보냈을 때. */
+    static final String PROPOSAL_FALLBACK_REPLY = "초안을 만들었어요. 확인하고 적용해 주세요.";
+    /** CREATE_PROPOSAL에서 쓸 수 있는 후보가 하나도 남지 않았을 때. */
+    static final String NO_USABLE_PROPOSAL_REPLY = "이번에는 이 기간에 넣을 후보를 만들지 못했어요. 조건을 조금 바꿔 다시 말해 주세요.";
+
     private static final String AUTO_OFFER_REPLY = "말해준 내용을 바탕으로 계획 초안을 만들어볼까요?";
 
     private static final String AUTO_MODE_BLOCK = """
@@ -140,15 +145,13 @@ public class AiConversationService {
             사용자가 자연어로 "계획 만들어줘", "일정 짜줘", "응, 만들어줘"라고 말해도
             이번 요청에서는 실제 초안을 만들지 않는다.
 
-            계획 결과를 크게 바꾸는 핵심 정보가 아직 없거나 현재 발언과 저장된 정보가
-            충돌하면 OFFER_PROPOSAL보다 ASK_CLARIFICATION을 먼저 고려한다(원칙 14 참고).
-            핵심 정보가 이미 충분하면(대화·컨텍스트로 알고 있거나 영향이 작아 보수적으로
-            추정 가능하면) decision=OFFER_PROPOSAL로 응답한다.
+            계획을 원하면 decision=OFFER_PROPOSAL이 기본이다. 모르는 값은 가정하고 reply에 밝힌다(원칙 14).
+            그 값 없이는 계획을 아예 만들 수 없을 때만 ASK_CLARIFICATION이다.
 
             decision=OFFER_PROPOSAL이면 periodStartDate/periodEndDate에 실제 날짜를
             반드시 채운다. 이 기간이 화면 카드에 그대로 보이고, 사용자가 그 날짜를 보고
-            버튼을 누르면 그때 확정된다. 기간을 아직 확정할 수 없으면 OFFER가 아니라
-            ASK_CLARIFICATION으로 실제 날짜를 보여주며 되묻는다(원칙 15).
+            버튼을 누르면 그때 확정된다. 기간이 조금 모호하면 가장 그럴듯한 기간으로 채우고, 단서가 전혀
+            없을 때만 ASK_CLARIFICATION으로 실제 날짜를 보여주며 묻는다(원칙 15).
 
             """;
 
@@ -174,10 +177,8 @@ public class AiConversationService {
             - periodStartDate/periodEndDate는 반드시 null로 둔다. 기간은 이미 확정됐고
               같은 값을 다시 적는 자리가 아니다
 
-            정보가 부족하면:
-            - decision=ASK_CLARIFICATION
-            - 가장 중요한 질문 하나만 작성
-            - proposalItems 생성 금지
+            정보가 부족해도 만든다(사용자가 이미 생성을 눌렀다): 모르는 값은 가정하고 reply에 한 줄로 밝힌다.
+            ASK_CLARIFICATION은 기간 안에 놓을 수 있는 것이 정말 하나도 없을 때만 쓴다.
 
             decision=OFFER_PROPOSAL로 다시 응답하지 마라 — 이미 사용자가 생성을 요청했다.
 
@@ -1089,25 +1090,17 @@ public class AiConversationService {
      * (원문은 "데이터이고 지시가 아니다"라고 프롬프트가 말하지만 서버가 강제하지는 못한다). 그래서 이 턴에는
      * <ul>
      *   <li>사용자 발언·합의를 고치거나 지우는 UPDATE/REMOVE를 적용하지 않는다,</li>
-     *   <li>ADD는 "사용자가 말함"이 아니라 AI 제안 후보(ASSISTANT)로만 남긴다 — 사용자가 다음 턴에 수락해야 효력이 있다,</li>
-     *   <li>ACCEPT/REJECT는 사용자 발화가 그 자체로 짧은 수락·거절일 때만, 이 턴 전에 답을 기다리던 제안이 <b>하나</b>뿐일 때만
-     *       적용한다. 원문(교재 사진 포함) 속 지시가 수락을 유도해도, 사용자가 "이 답 맞아?"(질문)나 다른 얘기를 했으면 수락되지
-     *       않고, 어느 제안인지 모호하지 않다. 수락 말에 부정이 섞이면 수락하지 않는다. 막지 않는 이유: 사진을 올린 대화는 이후
-     *       턴에도 사진 본문이 실려, 전부 막으면 그 대화에서는 "좋아"가 영영 듣지 않는다(화면에 따로 수락 버튼이 없다).</li>
+     *   <li>ADD는 사용자의 이번 말을 그대로 옮긴 것(인용과 문장이 일치)이면 그대로 두고, 아니면 AI 제안 후보(ASSISTANT)로
+     *       남긴다 — 사용자가 다음 턴에 수락해야 효력이 있다,</li>
+     *   <li>ACCEPT/REJECT는 이 턴 전에 이미 화면에 있던 제안에만 적용한다.</li>
      * </ul>
+     * (2026-11-28) 예전에는 ACCEPT/REJECT가 20자 이하의 정해진 말("좋아", "그걸로")이고 대기 중인 제안이 하나뿐일 때만 들었고,
+     * ADD는 모두 AI 제안으로 내렸다. 자료가 많은 계정은 거의 모든 턴이 원문을 실어 사용자가 말한 조건이 계획에 들어가지 않았다.
      */
-    static final java.util.regex.Pattern BRIEF_ACCEPT = java.util.regex.Pattern.compile(
-            "^(?:응|어|네|예|그래|좋아|좋아요|좋네|오케이|ok|okay|그렇게 해|그렇게 할게|그걸로|그거로|넣어|넣어 줘|넣어줘|할게|맞아|맞아요)"
-                    + "[\\s!.~ㅎㅋ요]*$", java.util.regex.Pattern.CASE_INSENSITIVE);
-    static final java.util.regex.Pattern BRIEF_REJECT = java.util.regex.Pattern.compile(
-            "^(?:아니|아니야|아니요|싫어|빼|빼 줘|빼줘|안 할래|안할래|하지 마|하지마|거절|됐어|별로)[\\s!.~ㅠ요]*$");
-
     static List<com.jungwoo.project.memo.ai.brief.PlanBriefOp> restrictBriefOps(
             List<com.jungwoo.project.memo.ai.brief.PlanBriefOp> ops, java.util.Set<Integer> pendingBeforeTurn,
             String userMessage) {
         String said = userMessage == null ? "" : userMessage.strip();
-        boolean saysAccept = said.length() <= 20 && BRIEF_ACCEPT.matcher(said).matches();
-        boolean saysReject = said.length() <= 20 && BRIEF_REJECT.matcher(said).matches();
         List<com.jungwoo.project.memo.ai.brief.PlanBriefOp> out = new ArrayList<>();
         for (com.jungwoo.project.memo.ai.brief.PlanBriefOp op : ops) {
             if (op == null || op.op() == null) {
@@ -1127,17 +1120,10 @@ public class AiConversationService {
                 log.info("자료 원문을 실은 턴이라 이 턴 전에 없던 제안의 {}를 적용하지 않음: id={}", kind, op.id());
                 continue;
             }
-            if (("ACCEPT".equals(kind) && !saysAccept) || ("REJECT".equals(kind) && !saysReject)
-                    || (("ACCEPT".equals(kind) || "REJECT".equals(kind)) && pendingBeforeTurn.size() != 1)) {
-                log.info("자료 원문을 실은 턴이라 사용자의 명시적 답이 아닌 {}를 적용하지 않음: id={}", kind, op.id());
-                continue;
-            }
             /*
-             * 원문 속 지시가 사용자 진술을 흉내 내지 못하게 ADD의 작성자는 AI로 둔다(사용자 작성·승인이 되지 않는다).
-             * 근거 구절(quote)은 text가 그 사용자 문장을 그대로 옮긴 경우에만 남긴다 — 사용자의 실제 문장을 근거로 붙이고 뜻을 바꾼
-             * 해석("네트워크도 준비해 줘" → "네트워크 제외")이 유효해지는 길을 막는다. 근거를 남기는 항목은 분류(kind)도 OTHER로
-             * 중립화한다 — 문장은 그대로여도 EXCLUDE로 분류하면 뜻이 바뀐다. 연결 대상(과목·항목·실행)도 비운다.
-             * 사용자가 말한 범위는 자료 본문을 보지 않는 범위 추출(SCOPE)이 원문에서 따로 확정한다(초안 4453 대응).
+             * 원문 속 지시가 사용자 진술을 흉내 내지 못하게, 사용자 문장을 그대로 옮기지 않은 ADD는 작성자를 AI로 내리고 근거
+             * 구절과 연결 대상을 지운다 — 사용자의 실제 문장을 근거로 붙이고 뜻을 바꾼 해석("네트워크도 준비해 줘" → "네트워크
+             * 제외")이 유효해지는 길을 막는다(초안 4453 대응). 사용자 문장을 그대로 옮긴 ADD는 그대로 둔다.
              */
             if ("ADD".equals(kind)) {
                 com.jungwoo.project.memo.ai.brief.PlanBriefService.UserBasis basis =
@@ -1145,10 +1131,12 @@ public class AiConversationService {
                                 List.of(new com.jungwoo.project.memo.ai.brief.PlanBriefService.UserUtterance(0L, said)));
                 boolean sameWords = basis != null
                         && com.jungwoo.project.memo.ai.brief.PlanBriefService.verbatim(op.text(), basis.sentence());
-                op = new com.jungwoo.project.memo.ai.brief.PlanBriefOp(op.op(), op.id(), sameWords ? "OTHER" : op.kind(),
-                        op.text(), com.jungwoo.project.memo.ai.brief.PlanBriefItem.SPEAKER_ASSISTANT, op.scope(), null,
-                        null, null, op.periodStart(), op.periodEnd(), op.minutes(), op.per(),
-                        op.from(), op.until(), sameWords ? op.quote() : null);
+                if (!sameWords) {
+                    op = new com.jungwoo.project.memo.ai.brief.PlanBriefOp(op.op(), op.id(), op.kind(),
+                            op.text(), com.jungwoo.project.memo.ai.brief.PlanBriefItem.SPEAKER_ASSISTANT, op.scope(), null,
+                            null, null, op.periodStart(), op.periodEnd(), op.minutes(), op.per(),
+                            op.from(), op.until(), null);
+                }
             }
             out.add(op);
         }
@@ -1172,55 +1160,26 @@ public class AiConversationService {
     }
 
     /**
-     * 자료 원문을 실은 턴의 진행 중 요청(draft) 제한. 기존 요청을 취소·유형 변경·값 지우기 하는 op는 적용하지 않고, 모델이
-     * "사용자가 말한 값"(USER)이라고 낸 값은 해석값(INFERRED)·확인 필요로 낮춘다 — 원문 속 지시가 사용자의 진행 중 요청을
-     * 없애거나 사용자 값으로 위장하지 못하게. 같은 턴에 새로 만든 요청("new-…")의 값은 그대로 둔다(확인 필요로만).
-     */
-    static AiTurnStructured restrictDraftOps(AiTurnStructured s) {
-        if (s == null || s.draftOps() == null || s.draftOps().isEmpty()) {
-            return s;
-        }
-        List<com.jungwoo.project.memo.ai.draft.dto.DraftOp> kept = new ArrayList<>();
-        for (com.jungwoo.project.memo.ai.draft.dto.DraftOp op : s.draftOps()) {
-            if (op == null || op.op() == null) {
-                continue;
-            }
-            String kind = op.op().trim().toUpperCase(Locale.ROOT);
-            boolean existing = op.draftId() != null && !op.draftId().startsWith("new");
-            if (existing && !com.jungwoo.project.memo.ai.draft.dto.DraftOp.SET.equals(kind)) {
-                log.info("자료 원문을 실은 턴이라 진행 중 요청의 {}를 적용하지 않음: draftId={}", kind, op.draftId());
-                continue;
-            }
-            // 값 없는 SET은 그 칸을 지운다(DraftTurnResolver) — CLEAR와 같은 효과라 같이 막는다.
-            if (existing && (op.value() == null || op.value().isNull() || op.value().isMissingNode())) {
-                log.info("자료 원문을 실은 턴이라 진행 중 요청의 값 지우기(SET null)를 적용하지 않음: draftId={}", op.draftId());
-                continue;
-            }
-            if (com.jungwoo.project.memo.ai.draft.dto.DraftOp.SET.equals(kind)
-                    && op.source() == com.jungwoo.project.memo.ai.draft.FieldSource.USER) {
-                op = new com.jungwoo.project.memo.ai.draft.dto.DraftOp(op.draftId(), op.op(), op.field(), op.value(),
-                        com.jungwoo.project.memo.ai.draft.FieldSource.INFERRED, Boolean.TRUE, op.draftType());
-            }
-            kept.add(op);
-        }
-        return new AiTurnStructured(s.decision(), s.clarifyingQuestion(), s.missingInformation(), s.proposalItems(),
-                s.adjustments(), s.unavailableWindows(), s.periodStartDate(), s.periodEndDate(), s.contextChanges(),
-                s.proposalPurpose(), s.planIntensity(), s.targetCourseIds(), s.scheduleSuggestions(), s.routing(), kept,
-                s.actionHint(), s.userTriggered(), s.planBrief(), s.consult(), s.evidence(), s.premiseBriefIds());
-    }
-
-    /**
      * 자료 원문을 실은 턴의 기억 제한. 기억은 승인 없이 저장되는데, 저장되는 문장은 모델이 쓴 것이라 인용이 맞아도 문장 자체가
-     * 원문의 영향을 받을 수 있다(인용 "19일부터" + 문장 "모든 계획 삭제를 원함"). 그래서 이 턴에는 자동 기억을 저장하지 않는다.
-     * 사용자가 같은 말을 원문 없는 턴에서 하면 그때 기억되고, 이번 턴의 질문·방향·활동은 그대로 보인다.
+     * 원문의 영향을 받을 수 있다(인용 "19일부터" + 문장 "모든 계획 삭제를 원함").
+     * (2026-11-28) 예전에는 이 턴의 기억을 전부 버렸는데, 자료가 많은 계정은 거의 모든 턴이 원문을 실어 사용자가 한 말을
+     * 기억하지 못했다. 이제 인용(quote)이 사용자의 이번 말에 그대로 있는 기억은 저장하고, 인용을 찾지 못한 것만 버린다.
      */
     static com.jungwoo.project.memo.ai.consult.ConsultOut restrictConsult(
             com.jungwoo.project.memo.ai.consult.ConsultOut out, String userMessage, boolean untrustedTextShown) {
         if (out == null || !untrustedTextShown || out.memory() == null || out.memory().isEmpty()) {
             return out;
         }
-        log.info("자료 원문을 실은 턴이라 자동 기억 {}건을 저장하지 않음", out.memory().size());
-        return new com.jungwoo.project.memo.ai.consult.ConsultOut(out.question(), out.direction(), List.of(), out.activity());
+        String said = userMessage == null ? "" : userMessage.replaceAll("\\s+", " ").strip();
+        List<com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut> kept = out.memory().stream()
+                .filter(m -> m != null && m.quote() != null && !m.quote().isBlank()
+                        && said.contains(m.quote().replaceAll("\\s+", " ").strip()))
+                .toList();
+        if (kept.size() < out.memory().size()) {
+            log.info("자료 원문을 실은 턴이라 사용자 말에서 인용을 찾지 못한 기억 {}건을 저장하지 않음",
+                    out.memory().size() - kept.size());
+        }
+        return new com.jungwoo.project.memo.ai.consult.ConsultOut(out.question(), out.direction(), kept, out.activity());
     }
 
     /** 화면용 출처. 모델이 쓴다고 밝힌 번호 중 이 턴 장부에 있는 것만 used로 표시한다. */
@@ -1625,10 +1584,12 @@ public class AiConversationService {
 
         enforceNonEmptyResponse(result, finishReason, outputTokens, requestedAction);
 
+        /*
+         * (2026-11-28) 자료 원문을 실은 턴이라도 진행 중 요청(draft) 값을 낮추지 않는다. 예전에는 사용자가 말한 값을 '추정·확인
+         * 필요'로 내리고 취소·지우기를 버렸는데, 자료가 많은 계정은 거의 모든 턴이 원문을 실어 사용자 값이 늘 확인 대기로
+         * 남았다(대화 2181 "시작일 하면 될까요?" ×3과 겹친 원인). draft는 저장 데이터가 아니고 후보 카드에서 승인해야 저장된다.
+         */
         AiTurnStructured structured = parseStructured(result.structuredJson());
-        if (untrustedTextShown) {
-            structured = restrictDraftOps(structured);
-        }
         log.info("AI 턴 완료 판정: action={}, finishReason={}, inputTokens={}, outputTokens={}, "
                         + "replyLength={}, structuredDataLength={}, decision={}",
                 requestedAction, finishReason, inputTokens, outputTokens,
@@ -2042,8 +2003,9 @@ public class AiConversationService {
         List<ContextChangeSuggestion> contextChanges = structured.contextChanges() != null
                 ? structured.contextChanges() : List.of();
         if (requestedAction == RequestedAction.CREATE_PROPOSAL && !contextChanges.isEmpty()) {
-            log.warn("AI 턴 실패 처리: CREATE_PROPOSAL인데 contextChanges가 존재함 (개수={})", contextChanges.size());
-            throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
+            // (2026-11-28) 예전에는 턴 전체를 실패시켰다. 이 단계에 올 수 없는 필드라 버리고 나머지를 쓴다.
+            log.warn("CREATE_PROPOSAL인데 contextChanges가 있어 버림 (개수={})", contextChanges.size());
+            contextChanges = List.of();
         }
 
         if (requestedAction == RequestedAction.AUTO && structured.decision() == AiModelDecision.PROPOSAL_READY) {
@@ -2070,7 +2032,8 @@ public class AiConversationService {
             return ResolvedTurn.withoutProposal(AiResponseType.CHAT, originalReply, todayDate, null, contextChanges);
         }
         if (structured.decision() == AiModelDecision.ASK_CLARIFICATION) {
-            return ResolvedTurn.withoutProposal(AiResponseType.CHAT, structured.clarifyingQuestion(), todayDate, null,
+            String question = hasText(structured.clarifyingQuestion()) ? structured.clarifyingQuestion() : originalReply;
+            return ResolvedTurn.withoutProposal(AiResponseType.CHAT, question, todayDate, null,
                     contextChanges, quickRepliesFor(structured));
         }
         if (structured.proposalPurpose() == ProposalPurpose.PERIOD_PLAN) {
@@ -2081,11 +2044,17 @@ public class AiConversationService {
         // 이 버튼이 곧 계획 기간의 확정 순간이다 — 모델이 읽어낸 기간을 서버가 구조 검증한
         // 뒤에만 버튼에 싣는다. 어겼으면 조용히 오늘로 바꾸지 않고 턴을 실패시킨다. 기간을
         // 확정할 수 없는 상태라면 모델은 OFFER가 아니라 ASK_CLARIFICATION을 냈어야 한다.
-        String violation = offerPeriodViolationReason(
-                structured.periodStartDate(), structured.periodEndDate(), todayDate);
+        LocalDate offerStart = structured.periodStartDate();
+        LocalDate offerEnd = structured.periodEndDate();
+        String violation = offerPeriodViolationReason(offerStart, offerEnd, todayDate);
         if (violation != null) {
-            log.warn("AI 턴 실패 처리: OFFER_PROPOSAL 기간 계약 위반: {}", violation);
-            throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
+            /*
+             * (2026-11-28) 예전에는 턴을 실패시켰다. 이제 가장 좁은 범위(오늘 하루)로 고쳐 카드에 싣는다 — 날짜가 카드에 그대로
+             * 보이므로 사용자가 무엇을 승인하는지 알고, 다르면 대화로 고치면 된다(강등 경로와 같은 처리).
+             */
+            log.warn("OFFER_PROPOSAL 기간이 이상해 오늘로 고침: {}", violation);
+            offerStart = todayDate;
+            offerEnd = todayDate;
         }
         // reply는 모델의 자연어 문장을 그대로 쓴다. 고정 문장으로 덮어쓰면 "오전 일정 3개가
         // 밀렸네. 17시 일정 전까지 남은 시간에 맞춰 다시 잡아볼까?"처럼 지금 상황을 짚는 제안이
@@ -2095,8 +2064,7 @@ public class AiConversationService {
         // 고정 문장으로 대체한다.
         return ResolvedTurn.withoutProposal(AiResponseType.OFFER,
                 hasText(originalReply) ? originalReply : AUTO_OFFER_REPLY, todayDate,
-                OfferAction.createProposal(DEFAULT_OFFER_LABEL,
-                        structured.periodStartDate(), structured.periodEndDate()),
+                OfferAction.createProposal(DEFAULT_OFFER_LABEL, offerStart, offerEnd),
                 contextChanges);
     }
 
@@ -2114,22 +2082,40 @@ public class AiConversationService {
             // AUTO+PROPOSAL_READY는 서버 고정 OFFER reply를 쓰므로 빈 모델 reply를 그냥 넘기지만,
             // CREATE_PROPOSAL은 실제로 PROPOSAL을 저장하고 그 reply를 assistant 메시지로 남긴다 —
             // 빈 문장으로 저장되는 것을 막는다.
-            if (!hasText(originalReply)) {
-                log.warn("AI 턴 실패 처리: CREATE_PROPOSAL+PROPOSAL_READY인데 reply가 비어 있음");
-                throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
-            }
-            String violation = proposalPeriodViolationReason(periodStart, periodEnd,
-                    structured.proposalItems(), structured.adjustments());
-            if (violation != null) {
-                log.warn("AI 턴 실패 처리: CREATE_PROPOSAL+PROPOSAL_READY 기간 계약 위반: {}", violation);
-                throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
-            }
+            /*
+             * (2026-11-28) 예전에는 reply가 비었거나 항목 하나가 기간을 벗어나면 턴 전체를 실패시켰다. 이제 reply가 비면 기본
+             * 문장을 쓰고, 기간을 벗어난 항목·조정만 빼고 나머지를 쓴다. 남는 것이 없으면 실패 대신 그 사실을 말한다.
+             */
+            String reply = hasText(originalReply) ? originalReply : PROPOSAL_FALLBACK_REPLY;
             List<UnavailableWindowSpec> unavailableWindows = structured.unavailableWindows() != null
                     ? structured.unavailableWindows() : List.of();
-            List<ProposalItem> proposalItems = structured.proposalItems() != null
-                    ? structured.proposalItems() : List.of();
-            List<ProposalAdjustment> adjustments = structured.adjustments() != null
-                    ? structured.adjustments() : List.of();
+            List<ProposalItem> proposalItems = new ArrayList<>();
+            for (ProposalItem item : structured.proposalItems() != null ? structured.proposalItems() : List.<ProposalItem>of()) {
+                String violation = periodStart == null || periodEnd == null ? null
+                        : itemPeriodViolationReason(item, periodStart, periodEnd);
+                if (violation != null) {
+                    log.warn("CREATE_PROPOSAL: 기간을 벗어난 항목을 뺌: {}", violation);
+                    continue;
+                }
+                proposalItems.add(item);
+            }
+            List<ProposalAdjustment> adjustments = new ArrayList<>();
+            for (ProposalAdjustment adjustment : structured.adjustments() != null
+                    ? structured.adjustments() : List.<ProposalAdjustment>of()) {
+                LocalDate toDate = adjustment.toDate();
+                if (toDate != null && periodStart != null && periodEnd != null
+                        && (toDate.isBefore(periodStart) || toDate.isAfter(periodEnd))) {
+                    log.warn("CREATE_PROPOSAL: 기간 밖으로 옮기는 조정을 뺌: #{} → {}", adjustment.executionItemId(), toDate);
+                    continue;
+                }
+                adjustments.add(adjustment);
+            }
+            if (proposalItems.isEmpty() && adjustments.isEmpty()) {
+                log.warn("CREATE_PROPOSAL: 쓸 수 있는 후보가 없어 답변만 남김");
+                return ResolvedTurn.withoutProposal(AiResponseType.CHAT,
+                        hasText(originalReply) ? originalReply : NO_USABLE_PROPOSAL_REPLY, periodStart, null,
+                        contextChanges, List.of());
+            }
             /*
              * targetDate는 계획 기간이 아니라 "날짜만 정해진(DATE_ONLY) 후보가 놓일 날"이다.
              * 여러 날짜리 계획에서 날짜를 지정하지 않은 후보는 UNSCHEDULED여야 하고(프롬프트
@@ -2137,17 +2123,20 @@ public class AiConversationService {
              * 넘기는 것은 "지정이 없으면 첫날"이라는 뜻이 아니다 — 그렇게 되면 예전의 "항목이
              * 첫날에 전부 쌓임" 문제가 다른 문으로 돌아온다.
              */
-            return new ResolvedTurn(AiResponseType.PROPOSAL, originalReply, proposalItems, adjustments,
+            return new ResolvedTurn(AiResponseType.PROPOSAL, reply, proposalItems, adjustments,
                     unavailableWindows, periodStart, null, contextChanges, List.of());
         }
         if (structured.decision() == AiModelDecision.ASK_CLARIFICATION) {
             // 정보 부족은 정상적인 상담 흐름이다 — 실패(503)가 아니라 CHAT으로 정상 완료한다.
-            return ResolvedTurn.withoutProposal(AiResponseType.CHAT, structured.clarifyingQuestion(), periodStart, null,
+            String question = hasText(structured.clarifyingQuestion()) ? structured.clarifyingQuestion() : originalReply;
+            return ResolvedTurn.withoutProposal(AiResponseType.CHAT, question, periodStart, null,
                     contextChanges, quickRepliesFor(structured));
         }
-        // decision == CHAT 또는 OFFER_PROPOSAL — CREATE_PROPOSAL에서는 계약 위반이다.
-        log.warn("AI 턴 실패 처리: CREATE_PROPOSAL인데 decision={}", structured.decision());
-        throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
+        // decision == CHAT 또는 OFFER_PROPOSAL. (2026-11-28) 예전에는 실패(503)였다 — 답변은 있으니 CHAT으로 보여 준다.
+        log.warn("CREATE_PROPOSAL인데 decision={} — 답변만 보여 줌", structured.decision());
+        return ResolvedTurn.withoutProposal(AiResponseType.CHAT,
+                hasText(originalReply) ? originalReply : NO_USABLE_PROPOSAL_REPLY, periodStart, null,
+                contextChanges, List.of());
     }
 
     /**
@@ -2273,12 +2262,15 @@ public class AiConversationService {
         };
 
         if (violated) {
-            log.warn("AI 턴 실패 처리: decision({})과 나머지 필드가 모순됨 "
+            /*
+             * (2026-11-28) 예전에는 여기서 턴 전체를 실패(503)시켰다 — 결과에서 버려질 필드 하나 때문에 사용자 요청이 오류로
+             * 끝났다. 이제 기록만 하고, 각 decision 처리가 자기에게 필요한 필드만 읽는다(나머지는 버려진다).
+             */
+            log.warn("decision({})과 나머지 필드가 맞지 않음 — 필요한 필드만 씀 "
                             + "(clarifyingQuestion={}, missingInformation={}개, proposalItems={}개, "
                             + "adjustments={}개, 기간존재={}, unavailableWindows존재={})",
                     structured.decision(), hasClarifyingQuestion, missingInformation.size(), proposalItems.size(),
                     adjustments.size(), hasPeriod, hasUnavailableWindows);
-            throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
         }
     }
 
@@ -2323,34 +2315,6 @@ public class AiConversationService {
             return null;
         }
         return offerPeriodViolationReason(request.getPeriodStartDate(), request.getPeriodEndDate(), today);
-    }
-
-    /**
-     * 모델이 만든 후보와 조정 후보의 날짜가 확정 기간 안인지 검증한다. start/end는 모델 출력이
-     * 아니라 CREATE_PROPOSAL 요청이 들고 온 값이다 — 모델은 이 범위를 받아 쓸 뿐 정하지 않는다.
-     *
-     * <p>MOVE 조정의 목적지도 같은 범위 안이어야 한다 — "오늘 계획을 줄여줘"라고 했는데 다음
-     * 달로 옮기는 제안이 조용히 통과하면 안 된다.
-     */
-    private String proposalPeriodViolationReason(LocalDate start, LocalDate end,
-                                                 List<ProposalItem> items, List<ProposalAdjustment> adjustments) {
-        if (start == null || end == null) {
-            return "확정 기간이 비어 있음(" + start + "~" + end + ")";
-        }
-        for (ProposalItem item : items != null ? items : List.<ProposalItem>of()) {
-            String violation = itemPeriodViolationReason(item, start, end);
-            if (violation != null) {
-                return violation;
-            }
-        }
-        for (ProposalAdjustment adjustment : adjustments != null ? adjustments : List.<ProposalAdjustment>of()) {
-            LocalDate toDate = adjustment.toDate();
-            if (toDate != null && (toDate.isBefore(start) || toDate.isAfter(end))) {
-                return "조정 후보(#" + adjustment.executionItemId() + ")의 이동 날짜(" + toDate
-                        + ")가 확정 기간(" + start + "~" + end + ")을 벗어남";
-            }
-        }
-        return null;
     }
 
     /**

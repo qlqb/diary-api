@@ -107,27 +107,7 @@ class AiProposalServiceTest {
         verify(persistenceService, never()).save(any(), any(), any(), any(), any());
     }
 
-    @Test
-    void createFromItems_doesNotSave_whenPriorityInvalid() {
-        List<ProposalItem> items = List.of(dateOnlyItem("제목", 30, "URGENT"));
 
-        assertThatThrownBy(() -> service.createFromItems(USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, items, TARGET_DATE, List.of()))
-                .isInstanceOfSatisfying(ServiceUnavailableException.class, ex ->
-                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.AI_GENERATION_FAILED));
-
-        verify(persistenceService, never()).save(any(), any(), any(), any(), any());
-    }
-
-    @Test
-    void createFromItems_doesNotSave_whenExpectedMinutesIs4_belowMinimum() {
-        List<ProposalItem> items = List.of(dateOnlyItem("제목", 4, "SHOULD"));
-
-        assertThatThrownBy(() -> service.createFromItems(USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, items, TARGET_DATE, List.of()))
-                .isInstanceOfSatisfying(ServiceUnavailableException.class, ex ->
-                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.AI_GENERATION_FAILED));
-
-        verify(persistenceService, never()).save(any(), any(), any(), any(), any());
-    }
 
     @Test
     void createFromItems_saves_whenExpectedMinutesIs5_atMinimum() {
@@ -151,42 +131,8 @@ class AiProposalServiceTest {
         verify(persistenceService).save(eq(USER_ID), eq(CONVERSATION_ID), eq(SOURCE_MESSAGE_ID), any(), any(), any());
     }
 
-    @Test
-    void createFromItems_doesNotSave_whenExpectedMinutesIs121_aboveMaximum() {
-        List<ProposalItem> items = List.of(dateOnlyItem("제목", 121, "SHOULD"));
 
-        assertThatThrownBy(() -> service.createFromItems(USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, items, TARGET_DATE, List.of()))
-                .isInstanceOfSatisfying(ServiceUnavailableException.class, ex ->
-                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.AI_GENERATION_FAILED));
 
-        verify(persistenceService, never()).save(any(), any(), any(), any(), any());
-    }
-
-    @Test
-    void createFromItems_doesNotSave_whenTimeFixedMissingTimes() {
-        List<ProposalItem> items = List.of(new ProposalItem(
-                "제목", "설명", 30, "SHOULD", PlacementType.TIME_FIXED, null, null,
-                null, null, null, null, null));
-
-        assertThatThrownBy(() -> service.createFromItems(USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, items, TARGET_DATE, List.of()))
-                .isInstanceOfSatisfying(ServiceUnavailableException.class, ex ->
-                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.AI_GENERATION_FAILED));
-
-        verify(persistenceService, never()).save(any(), any(), any(), any(), any());
-    }
-
-    @Test
-    void createFromItems_doesNotSave_whenDateOnlyHasTimes() {
-        List<ProposalItem> items = List.of(new ProposalItem(
-                "제목", "설명", 30, "SHOULD", PlacementType.DATE_ONLY, LocalTime.of(9, 0), null,
-                null, null, null, null, null));
-
-        assertThatThrownBy(() -> service.createFromItems(USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, items, TARGET_DATE, List.of()))
-                .isInstanceOfSatisfying(ServiceUnavailableException.class, ex ->
-                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.AI_GENERATION_FAILED));
-
-        verify(persistenceService, never()).save(any(), any(), any(), any(), any());
-    }
 
     @Test
     void createFromItems_saves_whenTimeFixedValid() {
@@ -262,17 +208,6 @@ class AiProposalServiceTest {
         assertThat(payload.expectedMinutes()).isEqualTo(300);
     }
 
-    @Test
-    void createFromItems_dateOnly_stillRejectsMinutesAboveTheCap() {
-        // 상한이 사라진 것이 아니다 — 시각이 없는 후보에는 그대로 적용된다.
-        List<ProposalItem> items = List.of(dateOnlyItem("제목", 360, "SHOULD"));
-
-        assertThatThrownBy(() -> service.createFromItems(USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, items, TARGET_DATE, List.of()))
-                .isInstanceOfSatisfying(ServiceUnavailableException.class, ex ->
-                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.AI_GENERATION_FAILED));
-
-        verify(persistenceService, never()).save(any(), any(), any(), any(), any());
-    }
 
     // ===== targetDate 오염 방지(수정사항 4: 항목별 itemTargetDate가 메서드 파라미터를 오염시키지 않음) =====
 
@@ -860,19 +795,6 @@ class AiProposalServiceTest {
     // 물으면 앞은 8/31~9/6 그대로, 뒤는 오늘부터다. 앞을 오늘로 덮어쓰면 사용자가 요청한
     // 범위가 사라진다.
 
-    @Test
-    void createFromItems_rejectsDateOnlyItem_placedBeforeToday() {
-        // 실제로 있었던 일이다 — 수요일에 "이번 주" 계획을 만들었더니 5건이 전부 지난
-        // 월요일에 쌓였다. UNSCHEDULED 경로는 이미 막혀 있었고 여기만 뚫려 있었다.
-        List<ProposalItem> items = List.of(new ProposalItem(
-                "자료구조 복습", null, 60, "SHOULD", PlacementType.DATE_ONLY,
-                null, null, null, null, null, null, null));
-
-        assertThatThrownBy(() -> service.createFromItems(
-                USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, items, TARGET_DATE.minusDays(2), List.of()))
-                .isInstanceOf(ServiceUnavailableException.class);
-        verify(persistenceService, never()).save(any(), any(), any(), any(), any());
-    }
 
     @Test
     void createFromItems_allowsDateOnlyItem_placedToday() {
@@ -902,16 +824,51 @@ class AiProposalServiceTest {
         verify(persistenceService).save(any(), any(), any(), any(), any(), any());
     }
 
+    /*
+     * (2026-11-28) 항목 하나의 결함으로 제안 전체를 실패시키지 않는다. 고칠 수 있는 것은 고치고, 쓸 수 없는 항목(제목 없음)만 뺀다.
+     * 지난 날짜에 박지 않는 것은 그대로다 — 그 항목만 날짜 없는 후보로 바꿔 배치가 오늘 이후에서 자리를 찾게 한다.
+     */
     @Test
-    void createFromItems_rejectsFixedTimeItem_placedBeforeToday() {
-        List<ProposalItem> items = List.of(new ProposalItem(
-                "자료구조 복습", null, null, "SHOULD", PlacementType.TIME_FIXED,
-                null, null, null, null,
-                TARGET_DATE.minusDays(1).atTime(14, 0), TARGET_DATE.minusDays(1).atTime(15, 0), null));
+    void createFromItems_fixesOrDropsDefectiveItems_insteadOfFailingTheWholeProposal() {
+        // 기본 상한은 5개다 — 다섯 자리 안에서 고칠 것·뺄 것을 섞는다.
+        List<ProposalItem> items = List.of(
+                dateOnlyItem("길이 4분", 4, "SHOULD"),
+                dateOnlyItem(" ", 30, "SHOULD"),
+                dateOnlyItem("길이 360분", 360, "URGENT"),
+                new ProposalItem("시각 없는 고정", "설명", 30, "SHOULD", PlacementType.TIME_FIXED, LocalTime.of(9, 0), null,
+                        null, null, null, null, null),
+                new ProposalItem("지난 고정 시각", null, null, "SHOULD", PlacementType.TIME_FIXED,
+                        null, null, null, null,
+                        TARGET_DATE.minusDays(1).atTime(14, 0), TARGET_DATE.minusDays(1).atTime(15, 0), null));
+        when(persistenceService.save(eq(USER_ID), eq(CONVERSATION_ID), eq(SOURCE_MESSAGE_ID), any(), any(), any()))
+                .thenReturn(AiProposalResponse.builder().proposalId(PROPOSAL_ID).build());
 
-        assertThatThrownBy(() -> service.createFromItems(
-                USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, items, TARGET_DATE, List.of()))
-                .isInstanceOf(ServiceUnavailableException.class);
+        service.createFromItems(USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, items, TARGET_DATE, List.of());
+
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<List<com.jungwoo.project.memo.ai.dto.ProposalItemPayload>> captor =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(persistenceService).save(eq(USER_ID), eq(CONVERSATION_ID), eq(SOURCE_MESSAGE_ID), captor.capture(), any(), any());
+        var saved = captor.getValue();
+        assertThat(saved).extracting(com.jungwoo.project.memo.ai.dto.ProposalItemPayload::title)
+                .containsExactly("길이 4분", "길이 360분", "시각 없는 고정", "지난 고정 시각");
+        assertThat(saved.get(0).expectedMinutes()).isEqualTo(5);
+        assertThat(saved.get(1).expectedMinutes()).isEqualTo(120);
+        assertThat(saved.get(1).priority()).isEqualTo("SHOULD");
+        // 시각이 반쪽뿐인 고정 항목은 날짜만 남긴다(시각은 버린다)
+        assertThat(saved.get(2).placementType()).isEqualTo(PlacementType.DATE_ONLY);
+        assertThat(saved.get(2).scheduledStartAt()).isNull();
+        // 지난 시각에 박지 않는다 — 날짜 없는 후보로 바꾼다
+        assertThat(saved.get(3).placementType()).isEqualTo(PlacementType.UNSCHEDULED);
+        assertThat(saved.get(3).scheduledStartAt()).isNull();
     }
 
+    @Test
+    void createFromItems_stillFails_whenNoUsableItemRemains() {
+        List<ProposalItem> items = List.of(dateOnlyItem(" ", 30, "SHOULD"));
+        assertThatThrownBy(() -> service.createFromItems(USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, items, TARGET_DATE, List.of()))
+                .isInstanceOfSatisfying(ServiceUnavailableException.class, ex ->
+                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.AI_GENERATION_FAILED));
+        verify(persistenceService, never()).save(any(), any(), any(), any(), any());
+    }
 }

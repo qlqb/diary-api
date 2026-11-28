@@ -171,7 +171,25 @@ public class AiProposalService {
             LocalDate targetDate, List<UnavailableWindowSpec> unavailableWindows, int maxItems,
             List<String> itemEvidenceJson
     ) {
-        List<ProposalItemPayload> payloads = new ArrayList<>(validateAndNormalize(items, targetDate, maxItems));
+        /*
+         * (2026-11-28) 항목 하나의 결함(제목 없음·우선순위 오류·시각 형식·지난 날짜·길이 범위·개수 초과)으로 제안 전체를
+         * 실패시키지 않는다. 고칠 수 있는 것은 고치고(우선순위 SHOULD, 시각 버림, 길이 맞춤, 개수 자름) 쓸 수 없는 항목만 뺀다.
+         * 뺀 항목의 근거는 같은 자리에서 함께 뺀다 — 근거는 항목과 같은 순서로 온다.
+         */
+        List<ProposalItemPayload> normalized = validateAndNormalize(items, targetDate, maxItems);
+        List<String> incomingEvidence = itemEvidenceJson == null ? List.of() : itemEvidenceJson;
+        boolean alignedEvidence = !incomingEvidence.isEmpty() && items != null
+                && incomingEvidence.size() == items.size();
+        List<ProposalItemPayload> payloads = new ArrayList<>();
+        List<String> keptEvidence = new ArrayList<>();
+        for (int i = 0; i < normalized.size(); i++) {
+            if (normalized.get(i) != null) {
+                payloads.add(normalized.get(i));
+                if (alignedEvidence) {
+                    keptEvidence.add(incomingEvidence.get(i));
+                }
+            }
+        }
         int newItemCount = payloads.size();
         payloads.addAll(normalizeAdjustments(userId, adjustments, targetDate));
 
@@ -180,10 +198,14 @@ public class AiProposalService {
             throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
         }
         if (payloads.size() > maxItems) {
-            log.warn("AI 제안 구조 검증 실패: 후보 총 개수가 상한({})을 넘음: {}", maxItems, payloads.size());
-            throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
+            log.warn("AI 제안: 후보 총 개수가 상한({})을 넘어 뒤쪽을 자름: {}", maxItems, payloads.size());
+            payloads = new ArrayList<>(payloads.subList(0, maxItems));
+            newItemCount = Math.min(newItemCount, maxItems);
+            if (keptEvidence.size() > newItemCount) {
+                keptEvidence = new ArrayList<>(keptEvidence.subList(0, newItemCount));
+            }
         }
-        List<String> evidence = itemEvidenceJson == null ? List.of() : itemEvidenceJson;
+        List<String> evidence = alignedEvidence ? keptEvidence : incomingEvidence;
         if (!evidence.isEmpty() && evidence.size() != newItemCount) {
             log.error("제안 저장: 새 후보 {}개와 근거 {}개의 수가 달라 근거를 붙이지 않는다.",
                     newItemCount, evidence.size());
@@ -330,22 +352,26 @@ public class AiProposalService {
         if (items == null || items.isEmpty()) {
             return List.of();
         }
-        if (items.size() > maxItems) {
-            log.warn("AI 제안 구조 검증 실패: 항목 개수가 상한({})을 넘음: {}", maxItems, items.size());
-            throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
-        }
-
+        // 반환 목록은 items와 같은 길이·순서다. 쓸 수 없는 항목 자리는 null이다(호출부가 근거와 함께 뺀다).
         List<ProposalItemPayload> result = new ArrayList<>();
-        for (ProposalItem item : items) {
+        for (int index = 0; index < items.size(); index++) {
+            ProposalItem item = items.get(index);
+            if (index >= maxItems) {
+                log.warn("AI 제안: 항목 개수가 상한({})을 넘어 뺌: '{}'", maxItems, item.title());
+                result.add(null);
+                continue;
+            }
             if (item.title() == null || item.title().isBlank()) {
-                log.warn("AI 제안 구조 검증 실패: 제목 누락");
-                throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
+                log.warn("AI 제안: 제목이 없는 항목을 뺌");
+                result.add(null);
+                continue;
             }
             // expectedMinutes 검사는 placementType이 확정된 뒤에 한다 — TIME_FIXED인지에
             // 따라 규칙이 다르고, TIME_FIXED 여부는 아래 fixedStartAt 처리까지 가야 정해진다.
-            if (item.priority() == null || !VALID_PRIORITIES.contains(item.priority())) {
-                log.warn("AI 제안 구조 검증 실패: priority가 유효하지 않음");
-                throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
+            String priority = item.priority();
+            if (priority == null || !VALID_PRIORITIES.contains(priority)) {
+                log.warn("AI 제안: priority가 유효하지 않아 SHOULD로 둠: {}", priority);
+                priority = "SHOULD";
             }
 
             // 메서드 파라미터 targetDate는 반복문 안에서 절대 바꾸지 않는다 — 한 항목의
@@ -359,34 +385,30 @@ public class AiProposalService {
             LocalDate deadlineDate = null;
             LocalDateTime deadlineAt = null;
 
-            if (item.fixedStartAt() != null || item.fixedEndAt() != null) {
+            boolean fixedValid = item.fixedStartAt() != null && item.fixedEndAt() != null
+                    && item.fixedEndAt().isAfter(item.fixedStartAt());
+            if ((item.fixedStartAt() != null || item.fixedEndAt() != null) && !fixedValid) {
+                log.warn("AI 제안: fixedStartAt/fixedEndAt이 올바르지 않아 시각 없이 둠: '{}'", item.title());
+                placementType = PlacementType.UNSCHEDULED;
+            }
+            boolean timesValid = item.startTime() != null && item.endTime() != null
+                    && item.endTime().isAfter(item.startTime());
+            if (!fixedValid && placementType == PlacementType.TIME_FIXED && !timesValid) {
+                log.warn("AI 제안: TIME_FIXED인데 시각이 없거나 거꾸로라 날짜만 둠: '{}'", item.title());
+                placementType = PlacementType.DATE_ONLY;
+            }
+            if (fixedValid) {
                 // 사용자가 명확한 날짜+시각을 함께 말한 경우 — 이 후보를 그 시각에 고정한다.
                 // Timefold가 계산하지 않고 그대로 TIME_FIXED로 저장한다.
-                if (item.fixedStartAt() == null || item.fixedEndAt() == null
-                        || !item.fixedEndAt().isAfter(item.fixedStartAt())) {
-                    log.warn("AI 제안 구조 검증 실패: fixedStartAt/fixedEndAt이 올바르지 않음");
-                    throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
-                }
                 placementType = PlacementType.TIME_FIXED;
                 scheduledStartAt = item.fixedStartAt();
                 scheduledEndAt = item.fixedEndAt();
                 itemTargetDate = scheduledStartAt.toLocalDate();
             } else if (placementType == PlacementType.TIME_FIXED) {
-                if (item.startTime() == null || item.endTime() == null) {
-                    log.warn("AI 제안 구조 검증 실패: TIME_FIXED인데 시작/종료 시각 누락");
-                    throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
-                }
-                if (!item.endTime().isAfter(item.startTime())) {
-                    log.warn("AI 제안 구조 검증 실패: 종료 시각이 시작 시각보다 이후가 아님");
-                    throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
-                }
                 scheduledStartAt = LocalDateTime.of(itemTargetDate, item.startTime());
                 scheduledEndAt = LocalDateTime.of(itemTargetDate, item.endTime());
             } else if (placementType == PlacementType.DATE_ONLY) {
-                if (item.startTime() != null || item.endTime() != null) {
-                    log.warn("AI 제안 구조 검증 실패: DATE_ONLY인데 시각이 채워짐");
-                    throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
-                }
+                // 시각이 딸려 와도 날짜만 쓴다(예전에는 실패였다).
                 /*
                  * 날짜가 의미인 항목(기간 계획의 scheduledDate — "매일 15분"의 각 날짜)은 그 날짜를 쓴다. 전에는 기간 계획의
                  * 모든 DATE_ONLY 항목이 계획 시작일로 저장돼 7일치 일일 실행이 첫날 하루에 몰렸고, 재계획이 그것을 "같은 날
@@ -396,10 +418,7 @@ public class AiProposalService {
                     itemTargetDate = item.earliestStartDate();
                 }
             } else if (placementType == PlacementType.UNSCHEDULED) {
-                if (item.startTime() != null || item.endTime() != null) {
-                    log.warn("AI 제안 구조 검증 실패: UNSCHEDULED인데 시각이 채워짐");
-                    throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
-                }
+                // 시각이 딸려 와도 버린다(예전에는 실패였다). 시각은 배치가 정한다.
                 // earliestStartDate/deadlineDate는 AI_INFERRED 힌트일 뿐이다 — 모델이 이상한
                 // 값(범위 역전 등)을 내도 전체 PROPOSAL을 실패시키지 않고 조용히 무시한다
                 // ("파싱 실패 시 AI 자동 재호출 금지" 원칙과 같은 이유로, 여기서도 재호출 없이
@@ -436,9 +455,16 @@ public class AiProposalService {
              */
             if (placementType != PlacementType.UNSCHEDULED
                     && itemTargetDate != null && itemTargetDate.isBefore(placementFloor())) {
-                log.warn("AI 제안 구조 검증 실패: 항목 '{}'의 배치 날짜({})가 이미 지났음(오늘={})",
+                /*
+                 * (2026-11-28) 지난 날짜에 박지 않는 것은 그대로다. 다만 제안 전체를 실패시키지 않고 그 항목만 날짜 없는 후보로
+                 * 바꾼다 — 배치가 오늘 이후에서 자리를 찾는다.
+                 */
+                log.warn("AI 제안: 항목 '{}'의 배치 날짜({})가 이미 지나 날짜 없이 둠(오늘={})",
                         item.title(), itemTargetDate, placementFloor());
-                throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
+                placementType = PlacementType.UNSCHEDULED;
+                scheduledStartAt = null;
+                scheduledEndAt = null;
+                itemTargetDate = targetDate != null && !targetDate.isBefore(placementFloor()) ? targetDate : placementFloor();
             }
 
             Integer expectedMinutes;
@@ -447,13 +473,16 @@ public class AiProposalService {
                 // 않는다 — 두 출처가 어긋나면 화면과 하루 부하 계산이 조용히 틀어진다.
                 expectedMinutes = PlacementDuration.minutesBetween(scheduledStartAt, scheduledEndAt);
             } else {
-                if (item.expectedMinutes() == null
-                        || item.expectedMinutes() < MIN_EXPECTED_MINUTES
-                        || item.expectedMinutes() > MAX_EXPECTED_MINUTES) {
-                    log.warn("AI 제안 구조 검증 실패: expectedMinutes가 유효 범위를 벗어남");
-                    throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
+                Integer minutes = item.expectedMinutes();
+                if (minutes == null) {
+                    log.warn("AI 제안: expectedMinutes가 없어 30분으로 둠: '{}'", item.title());
+                    minutes = 30;
+                } else if (minutes < MIN_EXPECTED_MINUTES || minutes > MAX_EXPECTED_MINUTES) {
+                    log.warn("AI 제안: expectedMinutes({})를 {}~{}분 안으로 맞춤: '{}'", minutes,
+                            MIN_EXPECTED_MINUTES, MAX_EXPECTED_MINUTES, item.title());
+                    minutes = Math.max(MIN_EXPECTED_MINUTES, Math.min(MAX_EXPECTED_MINUTES, minutes));
                 }
-                expectedMinutes = item.expectedMinutes();
+                expectedMinutes = minutes;
             }
 
             /*
@@ -461,7 +490,7 @@ public class AiProposalService {
              * 인자 create를 써서 이 값들이 여기서 조용히 null이 됐고, 화면은 "완료 기준"을 받지 못했다.
              */
             result.add(ProposalItemPayload.create(
-                    item.title(), item.description(), expectedMinutes, item.priority(), itemTargetDate,
+                    item.title(), item.description(), expectedMinutes, priority, itemTargetDate,
                     placementType, scheduledStartAt, scheduledEndAt, earliestStartDate, deadlineDate,
                     item.courseId(), deadlineAt, item.topicId(), item.actionType(), item.doneCriteria(),
                     item.doneCriteriaSource(), item.sourceLocator(),

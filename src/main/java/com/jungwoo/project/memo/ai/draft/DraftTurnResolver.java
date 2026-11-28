@@ -38,9 +38,9 @@ import java.util.Set;
  * 4. 서버 강제 확인 규칙 → missing_required → readiness
  * 5. action:
  *    userTriggered: missing 없는 대상 → PROPOSE(가정 표시), missing 있는 대상 → 서버 문구로 되물음
- *    그 외: READY 있으면 PROPOSE(READY만) + 남은 draft 질문 한 줄, 없으면 ASK(대상 하나만 선택)
+ *    그 외: READY·NEEDS_CONFIRM 있으면 PROPOSE(추정 값은 "확인 없이 넣은 값"으로 표시) + 남은 draft 질문 한 줄,
+ *    없으면 ASK(값이 아예 없는 대상 하나만 선택)
  *    대상도 생성도 없음 → CHAT
- *    안전망: NEEDS_CONFIRM && ask_count ≥ 3 → READY 승격. NEEDS_INPUT은 승격 없음 —
  *    같은 누락으로 3번 이상 물었으면 같은 질문을 되풀이하지 않고 진전이 없다는 것을 말한다
  * 6. PROPOSE면 모델 reply 폐기, 서버 요약 문구. ASK인데 모델 reply가 질문이 아니면 서버 고정 문구
  * </pre>
@@ -280,16 +280,14 @@ public final class DraftTurnResolver {
         for (DraftState draft : openTargets) {
             DraftReadiness readiness = draft.readiness();
             /*
-             * 승격 안전망은 NEEDS_CONFIRM 전용이다. NEEDS_INPUT은 "확인만 받으면 되는 값"이
-             * 아니라 "아직 없는 값"이라, 횟수로 밀어 올리면 서버가 날짜·시각을 지어내 일정을
-             * 만들게 된다. 정체는 승격이 아니라 안내로 푼다(questionFor의 stalled).
+             * (2026-11-28) 확인만 남은 draft(NEEDS_CONFIRM)도 바로 제안한다. 예전에는 "~(으)로 하면 될까요?"를 묻고, 사용자가
+             * "네"라고 해도 서버가 그 답을 읽지 않아(값을 확인됨으로 바꾸는 일은 모델 몫이었다) 같은 질문이 세 번 되풀이됐다
+             * (대화 2181: "전 과목 역순 훑기의 시작일을 2026-11-28로 하면 될까요?" ×3). 제안 카드와 확정 버튼이 이미 승인
+             * 단계이므로, 추정한 값은 "확인 없이 넣은 값"으로 표시만 하고 묻지 않는다. 값이 아예 없는 NEEDS_INPUT만 묻는다.
              */
-            boolean promoteByAskLimit = readiness == DraftReadiness.NEEDS_CONFIRM
-                    && draft.getAskCount() >= DraftSlotRegistry.CONFIRM_ASK_LIMIT;
-            if (userTriggered ? draft.getMissingRequired().isEmpty() : (readiness == DraftReadiness.READY || promoteByAskLimit)) {
-                if (promoteByAskLimit) {
-                    notes.add("ask_count 상한으로 READY 승격: #" + draft.refId());
-                }
+            boolean proposable = userTriggered ? draft.getMissingRequired().isEmpty()
+                    : readiness != DraftReadiness.NEEDS_INPUT;
+            if (proposable) {
                 ready.add(draft);
             } else {
                 pending.add(draft);
@@ -516,10 +514,30 @@ public final class DraftTurnResolver {
         if (start == null || end == null) {
             return;
         }
-        boolean valid = !end.isBefore(start) && !end.isBefore(today)
-                && ChronoUnit.DAYS.between(start, end) + 1 <= PeriodPlanDraftGenerator.MAX_PLAN_DAYS;
-        if (!valid && !draft.getMissingRequired().contains(DraftSlotRegistry.END_DATE)) {
-            draft.getMissingRequired().add(DraftSlotRegistry.END_DATE);
+        /*
+         * (2026-11-28) 고칠 수 있는 기간은 되묻지 않고 고쳐 쓴다: 지난 시작일은 오늘로, 끝이 시작보다 이르면 시작일로,
+         * 31일을 넘으면 31일까지. 기간 전체가 이미 지난 경우만 다시 묻는다(어느 기간을 말한 것인지 서버가 알 수 없다).
+         * 고친 값은 "확인 없이 넣은 값"으로 표시된다.
+         */
+        if (end.isBefore(today)) {
+            if (!draft.getMissingRequired().contains(DraftSlotRegistry.END_DATE)) {
+                draft.getMissingRequired().add(DraftSlotRegistry.END_DATE);
+            }
+            return;
+        }
+        LocalDate fixedStart = start.isBefore(today) ? today : start;
+        LocalDate fixedEnd = end.isBefore(fixedStart) ? fixedStart : end;
+        LocalDate cap = fixedStart.plusDays(PeriodPlanDraftGenerator.MAX_PLAN_DAYS - 1L);
+        if (fixedEnd.isAfter(cap)) {
+            fixedEnd = cap;
+        }
+        if (!fixedStart.equals(start)) {
+            draft.getFields().put(DraftSlotRegistry.START_DATE, new DraftField(
+                    TextNode.valueOf(fixedStart.toString()), FieldSource.INFERRED, "지난 시작일을 오늘로 고침", true));
+        }
+        if (!fixedEnd.equals(end)) {
+            draft.getFields().put(DraftSlotRegistry.END_DATE, new DraftField(
+                    TextNode.valueOf(fixedEnd.toString()), FieldSource.INFERRED, "기간을 계획 가능한 범위로 고침", true));
         }
     }
 

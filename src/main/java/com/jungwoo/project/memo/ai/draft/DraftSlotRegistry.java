@@ -90,9 +90,6 @@ public final class DraftSlotRegistry {
     /** anchor=FIRST_CLASS_OF_DAY를 확인 없이 믿으려면 사용자 발화 원문에 이 글자가 있어야 한다. */
     public static final String USER_FIRST_MARKER = "첫";
 
-    /** NEEDS_CONFIRM draft가 이 횟수 이상 질문받으면 가정 표시를 달고 READY로 승격한다. */
-    public static final int CONFIRM_ASK_LIMIT = 3;
-
     /**
      * 같은 필수 누락으로 이 횟수 이상 물었으면 같은 질문을 반복하지 않고 진전이 없다는 것을
      * 말한다. <b>승격은 하지 않는다</b> — NEEDS_INPUT을 횟수로 밀어 올리면 서버가 날짜·시각을

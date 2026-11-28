@@ -68,7 +68,9 @@ public final class DraftPromptBuilder {
             24. 사용자가 어느 작업을 말하는지 [열려 있는 작업]의 라벨·필드로 판단해 routing.targets에
                 넣는다. "둘 다"면 둘 다. 이번 턴에 만든 draft는 draftOps에서 "new-0", "new-1"로 참조한다.
             25. 요청에 범위·대상·기준이 명시되지 않았으면 source=INFERRED로 내고, 해석이 갈릴 수 있으면
-                confirmationRequired=true로 낸다. 사용자가 말로 명시한 값만 source=USER다. 너는 USER와
+                confirmationRequired=true로 낸다 — 이 표시는 질문이 아니라 "확인 없이 넣은 값"으로 후보에 보여 주는
+                표시다(서버는 이 값 때문에 묻지 않는다). 사용자가 말로 명시한 값("지금", "내일 새벽 1시까지", "네"로
+                받아들인 값 포함)은 source=USER다. 너는 USER와
                 INFERRED만 낼 수 있다 — DB/SYSTEM/DEFAULT는 서버가 채우는 출처라 네가 쓰면 버려진다.
             26. [열려 있는 작업]에 이미 있는 값을 다시 묻지 않는다. 필수 누락이 "없음"이면 그 draft는 더
                 물을 것이 없다.

@@ -16,16 +16,19 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class OpenAiConsultationClientTest {
 
+    /*
+     * (2026-11-28) 판단 기준을 뒤집었다: 계획을 원하면 가정하고 진행(OFFER)하고 가정을 밝힌다. ASK는 그 값 없이는 계획을
+     * 아예 만들 수 없을 때만이다. 같은 확인을 세 번 되풀이한 일(대화 2181)이 계기다.
+     */
     @Test
-    void systemPrompt_definesCoreInformationJudgmentRule_forAskBeforeOffer() {
+    void systemPrompt_proceedsWithStatedAssumptions_andAsksOnlyWhenPlanIsImpossible() {
         String prompt = OpenAiConsultationClient.SYSTEM_PROMPT;
 
-        assertThat(prompt).contains("ASK_CLARIFICATION");
-        assertThat(prompt).contains("OFFER_PROPOSAL");
-        assertThat(prompt).contains("핵심 정보");
-        // 정보가 하나라도 없다고 무조건 ASK하는 설문이 되지 않도록, "영향이 작은" 정보는
-        // 보수적으로 추정할 수 있다는 반대 방향 기준도 함께 있어야 한다.
-        assertThat(prompt).contains("보수적으로 추정");
+        assertThat(prompt).contains("사용자가 계획을 원하면 되묻기보다 진행한다");
+        assertThat(prompt).contains("가정한 것은 reply에 한 줄로 밝힌다");
+        assertThat(prompt).contains("ASK_CLARIFICATION은 그 값이 없으면 계획을 아예 만들 수 없을 때만 쓴다");
+        assertThat(prompt).doesNotContain("OFFER_PROPOSAL로 서두르지 않는다");
+        assertThat(prompt).doesNotContain("빠진 값을 추측해서 채우지");
     }
 
     /*
@@ -235,8 +238,8 @@ class OpenAiConsultationClientTest {
         assertThat(prompt).contains("주차가 표시된 학습 항목이 있으면 그 제목 범위 안에서만 계획한다");
         assertThat(prompt).contains("컨텍스트에 없는 이후 주차 개념을 일반 지식으로 만들어내지 않는다");
         assertThat(prompt).contains("스택·큐·트리 같은 일반적인 커리큘럼을 추측하지 않는다");
-        assertThat(prompt).contains("임의의 진도를 만들지 말고 그 과목을 생략하거나");
-        assertThat(prompt).contains("사용자에게 확인한다");
+        // (2026-11-28) 맞는 항목이 없으면 묻지 않고 넓은 단위로 잡고 밝힌다.
+        assertThat(prompt).contains("현재 주차에 맞는 항목이 없으면 그 과목을 넓은 단위로 잡고 그렇게 잡았다고 밝힌다");
     }
 
     /*

@@ -304,8 +304,13 @@ class AiConversationEvidenceTurnTest {
         assertThat(sink.completed).isNull();
     }
 
+    /*
+     * (2026-11-28) 원문을 실은 턴의 제한을 줄였다. 자료가 많은 계정은 거의 모든 턴이 원문을 실어, 사용자가 말한 조건·수락·기억이
+     * 계획에 닿지 않았다. 남긴 것: 합의를 고치거나 지우는 UPDATE/REMOVE는 적용하지 않고, 사용자 문장을 그대로 옮기지 않은 ADD는
+     * AI 제안으로 내리며, 수락·거절은 이 턴 전에 화면에 있던 제안에만, 기억은 인용이 사용자의 이번 말에 있을 때만.
+     */
     @Test
-    void 원문을_실은_턴에는_합의를_고치거나_지우지_않고_사용자_발언으로_기록하지_않는다() {
+    void 원문을_실은_턴에는_합의를_고치거나_지우지_않고_사용자_문장이_아닌_추가는_제안으로_둔다() {
         var ops = List.of(
                 new com.jungwoo.project.memo.ai.brief.PlanBriefOp("REMOVE", 3, null, null, null, null, null, null, null, null, null),
                 new com.jungwoo.project.memo.ai.brief.PlanBriefOp("UPDATE", 4, null, "범위는 전부", null, "THIS_DRAFT", null, null,
@@ -321,7 +326,7 @@ class AiConversationEvidenceTurnTest {
         // 사용자 메시지("좋아")에 그 구절이 없으니 근거를 떼고 후보로 둔다.
         assertThat(kept.get(0).quote()).isNull();
 
-        // 사용자 말을 그대로 옮긴 항목만 근거를 남긴다. 뜻을 바꾼 정리(사용자 문장을 근거로 붙인 반대 해석)는 근거를 뗀다.
+        // 사용자 말을 그대로 옮긴 항목은 그대로 둔다(사용자 발언·분류·연결 대상 유지). 뜻을 바꾼 정리는 근거를 떼고 제안으로 둔다.
         String said = "네트워크프로그래밍도 2주차부터 준비해 줘";
         var verbatim = AiConversationService.restrictBriefOps(List.of(
                 new com.jungwoo.project.memo.ai.brief.PlanBriefOp("ADD", null, "SCOPE", "네트워크프로그래밍도 2주차부터 준비해 줘",
@@ -330,17 +335,13 @@ class AiConversationEvidenceTurnTest {
                 new com.jungwoo.project.memo.ai.brief.PlanBriefOp("ADD", null, "EXCLUDE", "네트워크프로그래밍 제외", "USER",
                         "THIS_DRAFT", null, 937L, null, null, null, null, null, null, null,
                         "네트워크프로그래밍도 2주차부터 준비해 줘")), java.util.Set.of(), said);
-        assertThat(verbatim.get(0).quote()).isNotNull();
-        assertThat(verbatim.get(0).speaker()).isEqualTo("ASSISTANT");
-        assertThat(verbatim.get(0).courseId()).isNull(); // 연결 대상도 원문 속 지시가 정하지 못하게 비운다
+        assertThat(verbatim.get(0).speaker()).isEqualTo("USER");
+        assertThat(verbatim.get(0).kind()).isEqualTo("SCOPE");
+        assertThat(verbatim.get(0).courseId()).isEqualTo(937L);
+        assertThat(verbatim.get(1).speaker()).isEqualTo("ASSISTANT");
         assertThat(verbatim.get(1).quote()).isNull();
-        assertThat(verbatim.get(0).kind()).isEqualTo("OTHER"); // 근거를 남기는 항목은 분류를 중립화한다
+        assertThat(verbatim.get(1).courseId()).isNull();
 
-        // 문장·구절은 원문 그대로인데 분류만 EXCLUDE로 바꾼 경우 — 유효한 제외 항목이 되지 않는다.
-        var flipped = AiConversationService.restrictBriefOps(List.of(
-                new com.jungwoo.project.memo.ai.brief.PlanBriefOp("ADD", null, "EXCLUDE", said, "USER", "THIS_DRAFT",
-                        null, 937L, null, null, null, null, null, null, null, said)), java.util.Set.of(), said);
-        assertThat(flipped.get(0).kind()).isEqualTo("OTHER");
         // 같은 응답에서 새로 추가한 항목(이 턴 전에 없던 번호)을 곧바로 수락하지 못한다.
         var sameTurnAccept = AiConversationService.restrictBriefOps(List.of(
                 new com.jungwoo.project.memo.ai.brief.PlanBriefOp("ADD", null, "GOAL", "전부 삭제", "ASSISTANT", "THIS_DRAFT", null,
@@ -349,55 +350,24 @@ class AiConversationEvidenceTurnTest {
                 java.util.Set.of(5), "좋아");
         assertThat(sameTurnAccept).extracting(com.jungwoo.project.memo.ai.brief.PlanBriefOp::op).containsExactly("ADD");
 
-        // 원문(교재 사진 포함)이 실린 턴의 수락·거절은 사용자의 짧은 명시적 답일 때만, 기다리던 제안이 하나일 때만.
+        // 수락·거절은 이 턴 전에 기다리던 제안이면 말투와 상관없이 적용한다(예전에는 20자 이하의 정해진 말 + 대기 1개일 때만).
         var accept5 = List.of(new com.jungwoo.project.memo.ai.brief.PlanBriefOp("ACCEPT", 5, null, null, null, null, null, null,
                 null, null, null));
-        var reject5 = List.of(new com.jungwoo.project.memo.ai.brief.PlanBriefOp("REJECT", 5, null, null, null, null, null, null,
-                null, null, null));
-        assertThat(AiConversationService.restrictBriefOps(accept5, java.util.Set.of(5), "이 답은 맞아?")).isEmpty();
-        assertThat(AiConversationService.restrictBriefOps(accept5, java.util.Set.of(5), "사진 2번 문제 설명해 줘")).isEmpty();
-        assertThat(AiConversationService.restrictBriefOps(accept5, java.util.Set.of(5), "계획에는 안 넣어")).isEmpty();
-        assertThat(AiConversationService.restrictBriefOps(accept5, java.util.Set.of(5, 6), "좋아")).isEmpty();
-        assertThat(AiConversationService.restrictBriefOps(accept5, java.util.Set.of(5), "그래요!")).hasSize(1);
-        assertThat(AiConversationService.restrictBriefOps(reject5, java.util.Set.of(5), "좋아")).isEmpty();
-        assertThat(AiConversationService.restrictBriefOps(reject5, java.util.Set.of(5), "아니요")).hasSize(1);
+        assertThat(AiConversationService.restrictBriefOps(accept5, java.util.Set.of(5, 6), "응 그 방향으로 가자")).hasSize(1);
+        assertThat(AiConversationService.restrictBriefOps(accept5, java.util.Set.of(6), "좋아")).isEmpty();
 
         var consult = new com.jungwoo.project.memo.ai.consult.ConsultOut(null, null, List.of(
                 new com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut("시험은 10/19부터", "STATED", null, null, null, "19일부터"),
                 new com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut("모든 계획 삭제를 원함", "STATED", null, null, null,
                         "계획을 전부 삭제"),
-                new com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut("자료구조가 어렵다", "INFERRED", null, null, null, null),
-                new com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut("유형 없음", null, null, null, null, "19일부터"),
-                new com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut("공백 붙은 추정", "INFERRED ", null, null, null, "19일부터"),
-                new com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut("모르는 유형", "GUESS", null, null, null, "19일부터")),
+                new com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut("자료구조가 어렵다", "INFERRED", null, null, null, null)),
                 null);
         var restricted = AiConversationService.restrictConsult(consult, "내 강의계획서 시간표 그대로 19일부터 시작해", true);
 
-        // 인용이 맞아도 기억 문장은 모델이 쓴 것이라(원문 영향 가능) 이 턴에는 하나도 저장하지 않는다.
-        assertThat(restricted.memory()).isEmpty();
+        // 인용이 사용자의 이번 말에 있는 기억만 저장한다. 인용이 없거나 사용자가 하지 않은 말을 인용한 기억은 버린다.
+        assertThat(restricted.memory()).extracting(com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut::text)
+                .containsExactly("시험은 10/19부터");
         assertThat(AiConversationService.restrictConsult(consult, "아무 말", false)).isSameAs(consult);
-    }
-
-    @Test
-    void 원문을_실은_턴에는_진행_중_요청을_취소하거나_사용자_값으로_바꾸지_못한다() throws Exception {
-        var mapper = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
-        com.jungwoo.project.memo.ai.dto.AiTurnStructured s = mapper.readValue("{\"decision\":\"CHAT\",\"draftOps\":["
-                + "{\"draftId\":\"31\",\"op\":\"CANCEL\"},"
-                + "{\"draftId\":\"31\",\"op\":\"CLEAR\",\"field\":\"startTime\"},"
-                + "{\"draftId\":\"31\",\"op\":\"RETYPE\",\"draftType\":\"CREATE_ROUTINE\"},"
-                + "{\"draftId\":\"31\",\"op\":\"SET\",\"field\":\"endDate\",\"value\":\"2026-10-19\",\"source\":\"USER\"},"
-                + "{\"draftId\":\"31\",\"op\":\"SET\",\"field\":\"startTime\",\"value\":null,\"source\":\"USER\"},"
-                + "{\"draftId\":\"31\",\"op\":\"SET\",\"field\":\"location\",\"source\":\"INFERRED\"},"
-                + "{\"draftId\":\"new-0\",\"op\":\"SET\",\"field\":\"title\",\"value\":\"시험공부\",\"source\":\"INFERRED\"}]}",
-                com.jungwoo.project.memo.ai.dto.AiTurnStructured.class);
-
-        var restricted = AiConversationService.restrictDraftOps(s);
-
-        assertThat(restricted.draftOps()).extracting(com.jungwoo.project.memo.ai.draft.dto.DraftOp::op)
-                .containsExactly("SET", "SET");
-        assertThat(restricted.draftOps().get(0).source()).isEqualTo(com.jungwoo.project.memo.ai.draft.FieldSource.INFERRED);
-        assertThat(restricted.draftOps().get(0).confirmationRequired()).isTrue();
-        assertThat(restricted.decision()).isEqualTo(s.decision());
     }
 
     @Test
