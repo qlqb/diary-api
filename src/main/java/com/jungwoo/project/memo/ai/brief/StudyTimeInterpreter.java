@@ -174,32 +174,59 @@ public final class StudyTimeInterpreter {
     private static StudyTimeCondition.Range window(Part part, String quote, LocalDate date, Utterance said,
                                                    List<String> notes, List<StudyTimeCondition.Issue> issues) {
         List<SaidTime.Span> spans = SaidTime.spans(quote);
-        if (spans == null || spans.size() != 1) {
-            issues.add(new StudyTimeCondition.Issue("UNREADABLE", spans == null || spans.isEmpty()
-                    ? "이 구절에서 시간대를 읽지 못했어요" : "이 구절에 시간대가 여럿이에요", quote));
-            return null;
-        }
-        SaidTime.Span span = spans.get(0);
         LocalTime modelFrom = clock(part.from());
         LocalTime modelUntil = clock(part.until());
-        if ((span.from() == null) != (modelFrom == null) || (span.until() == null) != (modelUntil == null)
-                || (modelFrom != null && !span.from().contains(modelFrom))
-                || (modelUntil != null && !span.until().contains(modelUntil))) {
-            issues.add(new StudyTimeCondition.Issue("VALUE_MISMATCH", "정리한 시각이 이 구절에서 읽히지 않아요", quote));
-            return null;
-        }
-        // 후보 쌍 중 그럴듯한 것: 말한 날 이미 끝난 구간이 아니고, 오전·오후를 말하지 않은 시작이 새벽이 아닌 것.
-        List<LocalTime[]> pairs = pairs(span);
+        SaidTime.Span span = spans != null && spans.size() == 1 ? spans.get(0) : null;
+        boolean matches = span != null
+                && (span.from() == null) == (modelFrom == null) && (span.until() == null) == (modelUntil == null)
+                && (modelFrom == null || span.from().contains(modelFrom))
+                && (modelUntil == null || span.until().contains(modelUntil));
         LocalTime[] chosen = new LocalTime[]{modelFrom, modelUntil};
-        List<LocalTime[]> plausible = pairs.stream().filter(p -> plausible(p, date, said, span)).toList();
-        boolean modelPlausible = plausible.stream().anyMatch(p -> same(p, chosen));
-        if (!modelPlausible && plausible.size() == 1) {
-            LocalTime[] fixed = plausible.get(0);
-            notes.add("오전·오후를 말하지 않아 " + text(fixed) + "로 봤어요");
-            chosen[0] = fixed[0];
-            chosen[1] = fixed[1];
-        } else if (plausible.size() > 1 && pairs.size() > 1) {
-            notes.add("오전·오후를 말하지 않아 " + text(chosen) + "로 봤어요");
+        /*
+         * (2026-11-28) 예전에는 모델이 정리한 시각이 구절에서 읽은 값과 다르면 이 구간을 버렸다. "지금 … 12시나 1시까지"에서 구간이
+         * 통째로 사라졌고, 계획은 다음 날 하루를 채웠다(대화 2182). 이제 버리지 않는다 — 서버가 구절을 읽을 수 있으면 구절에서 읽은
+         * 값(사용자 말)을 쓰고, 읽을 수 없으면 모델이 정리한 값을 쓴다. 어느 쪽이든 메모로 알린다.
+         */
+        if (!matches && span != null) {
+            SaidTime.Span readSpan = span;
+            List<LocalTime[]> pairs = pairs(readSpan);
+            List<LocalTime[]> plausible = pairs.stream().filter(p -> plausible(p, date, said, readSpan)).toList();
+            List<LocalTime[]> pool = plausible.isEmpty() ? pairs : plausible;
+            // 구절이 허락하는 값 가운데 모델이 고른 쪽(예: "1시까지"의 01:00)이 있으면 그것을 앞에 둔다.
+            List<LocalTime[]> modelLike = pool.stream()
+                    .filter(p -> (modelFrom == null || modelFrom.equals(p[0]) || p[0] == null)
+                            && (modelUntil == null || modelUntil.equals(p[1]) || p[1] == null))
+                    .toList();
+            if (!modelLike.isEmpty()) {
+                pool = modelLike;
+            }
+            if (pool.isEmpty()) {
+                issues.add(new StudyTimeCondition.Issue("UNREADABLE", "이 구절에서 시간대를 읽지 못했어요", quote));
+                return null;
+            }
+            chosen[0] = pool.get(0)[0];
+            chosen[1] = pool.get(0)[1];
+            notes.add("AI가 정리한 시각 대신 말한 구절(" + quote + ")에서 읽은 " + text(chosen) + "로 봤어요");
+        } else if (!matches) {
+            if (modelFrom == null && modelUntil == null) {
+                issues.add(new StudyTimeCondition.Issue("UNREADABLE", "이 구절에서 시간대를 읽지 못했어요", quote));
+                return null;
+            }
+            notes.add("말한 구절(" + quote + ")을 서버가 읽지 못해 AI가 정리한 " + text(chosen) + "로 봤어요");
+        } else {
+            // 후보 쌍 중 그럴듯한 것: 말한 날 이미 끝난 구간이 아니고, 오전·오후를 말하지 않은 시작이 새벽이 아닌 것.
+            SaidTime.Span readSpan = span;
+            List<LocalTime[]> pairs = pairs(readSpan);
+            List<LocalTime[]> plausible = pairs.stream().filter(p -> plausible(p, date, said, readSpan)).toList();
+            boolean modelPlausible = plausible.stream().anyMatch(p -> same(p, chosen));
+            if (!modelPlausible && plausible.size() == 1) {
+                LocalTime[] fixed = plausible.get(0);
+                notes.add("오전·오후를 말하지 않아 " + text(fixed) + "로 봤어요");
+                chosen[0] = fixed[0];
+                chosen[1] = fixed[1];
+            } else if (plausible.size() > 1 && pairs.size() > 1) {
+                notes.add("오전·오후를 말하지 않아 " + text(chosen) + "로 봤어요");
+            }
         }
         LocalTime start = chosen[0];
         LocalTime end = chosen[1];
@@ -335,13 +362,16 @@ public final class StudyTimeInterpreter {
 
     private static final String[] WEEKDAYS = {"월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"};
 
+    private static final java.util.regex.Pattern NOW_WORD = java.util.regex.Pattern.compile("지금(?!\\s*주)");
+
     /** 글에 나온 오늘·내일·모레(말한 날 기준). */
     static java.util.Set<LocalDate> wordDates(String text, LocalDate saidOn) {
         java.util.Set<LocalDate> out = new java.util.LinkedHashSet<>();
         if (text == null) {
             return out;
         }
-        if (text.contains("오늘")) {
+        // (2026-11-28) "지금 … 1시까지"의 "지금"도 말한 날이다. "지금 주차"는 주를 가리키므로 날짜로 보지 않는다.
+        if (text.contains("오늘") || NOW_WORD.matcher(text).find()) {
             out.add(saidOn);
         }
         if (text.contains("내일")) {

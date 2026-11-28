@@ -2009,8 +2009,13 @@ public class AiConversationService {
      * <p>PROPOSE: ROUTINE/SCHEDULE은 서버 요약 문구 + 일정 후보(승격은 트랜잭션 안에서), PERIOD_PLAN은
      * 기존 기간 계획 OFFER 버튼이다 — 계획 생성기는 모델을 한 번 더 부르므로 같은 턴에서 만들지
      * 않고, 사용자가 버튼을 누른 CREATE_PERIOD_PLAN 턴이 기존 경로 그대로 만든다.
-     * PROPOSE에서는 모델 reply를 폐기하고 서버 문구를 쓴다. ASK에서는 모델 질문이 질문 형태면
-     * 그대로, 아니면 서버 고정 문구다(DraftTurnResolver가 이미 골라 두었다).
+     * PROPOSE에서는 모델 reply를 그대로 두고 서버 문구를 뒤에 붙인다(모델 reply가 비었을 때만 서버 문구만). ASK에서는
+     * 모델 질문이 질문 형태면 그대로, 아니면 서버 고정 문구다(DraftTurnResolver가 이미 골라 두었다).
+     *
+     * <p>(2026-11-28) 예전에는 PROPOSE에서 모델 reply를 버리고 서버 요약 문구만 보냈다. 화면에는 모델 답이 흘러나오다가
+     * 끝나는 순간 "기간 계획은 아래 버튼을 누르면 만들어져요…"로 바뀌어, 사용자에게는 AI가 제 말을 멋대로 바꾸는 것으로
+     * 보였다(대화 2182). 이제 모델 답을 남기고, 추정한 값 같은 서버 사실만 덧붙인다. 기간 계획은 초안이 자동으로 시작되므로
+     * "버튼을 누르면" 안내는 모델 답이 있을 때 붙이지 않는다.
      */
     private ResolvedTurn resolveDraftTurn(
             AiConversation conversation, DraftTurnResolver.Outcome outcome, AiTurnStructured structured,
@@ -2023,18 +2028,37 @@ public class AiConversationService {
             if (periodPlan != null) {
                 PeriodPlanRequest plan = periodPlanRequestOf(periodPlan, conversation.getCourseId());
                 if (plan != null) {
-                    return ResolvedTurn.withoutProposal(AiResponseType.OFFER, outcome.serverReply(), todayDate,
+                    // 기간 계획은 초안이 곧바로 자동으로 만들어지므로 모델 답("이렇게 짜 볼까요?")을 질문이어도 그대로 둔다.
+                    String modelReply = originalReply;
+                    String serverNote = hasText(modelReply) && outcome.serverReply() != null
+                            ? outcome.serverReply().replace(DraftTurnResolver.PERIOD_PLAN_OFFER_LINE, "").trim()
+                            : outcome.serverReply();
+                    return ResolvedTurn.withoutProposal(AiResponseType.OFFER,
+                            withServerNote(modelReply, serverNote), todayDate,
                             OfferAction.createPeriodPlan(DEFAULT_OFFER_LABEL, plan), contextChanges,
                             outcome.quickReplies());
                 }
             }
-            return ResolvedTurn.withoutProposal(AiResponseType.CHAT, outcome.serverReply(), todayDate, null,
+            // 모델 답이 되묻는 질문이면 서버가 이미 가정하고 제안했으므로 그 질문은 남기지 않는다(질문과 후보가 함께 보이면 헷갈린다).
+            String modelReply = DraftTurnResolver.isQuestion(originalReply) ? null : originalReply;
+            return ResolvedTurn.withoutProposal(AiResponseType.CHAT,
+                    withServerNote(modelReply, outcome.serverReply()), todayDate, null,
                     contextChanges, outcome.quickReplies());
         }
         String reply = outcome.serverReply() != null ? outcome.serverReply()
                 : hasText(originalReply) ? originalReply : outcome.askDraft().getLabel() + "에 대해 조금만 더 알려주시겠어요?";
         return ResolvedTurn.withoutProposal(AiResponseType.CHAT, reply, todayDate, null, contextChanges,
                 outcome.quickReplies());
+    }
+
+    /** 모델 답을 앞에, 서버 문구를 뒤에. 모델 답이 비었으면 서버 문구만, 서버 문구가 비었으면 모델 답만. */
+    static String withServerNote(String modelReply, String serverNote) {
+        boolean model = modelReply != null && !modelReply.isBlank();
+        boolean server = serverNote != null && !serverNote.isBlank();
+        if (!model) {
+            return serverNote;
+        }
+        return server ? modelReply.strip() + "\n\n" + serverNote.strip() : modelReply.strip();
     }
 
     /** READY인 CREATE_PERIOD_PLAN draft의 필드 → 기간 계획 OFFER 요청. 값이 깨져 있으면 null. */

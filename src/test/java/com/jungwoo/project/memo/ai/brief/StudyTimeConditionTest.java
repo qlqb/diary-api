@@ -55,7 +55,8 @@ class StudyTimeConditionTest {
     }
 
     @Test
-    void 사용자_문장이어도_모델이_적은_시각이_원문과_다르면_사용자_작성이_아니다() {
+    void 모델이_적은_시각이_원문과_달라도_원문에서_읽은_값으로_사용자_작성이_된다() {
+        // (2026-11-28) 예전에는 모델 값이 원문과 다르면 채택하지 않고 AI 작성으로 돌렸다. 이제 원문에서 읽은 값(14~20시)을 쓴다.
         PlanBriefMapper mapper = mock(PlanBriefMapper.class);
         PlanBriefService service = new PlanBriefService(mapper,
                 Clock.fixed(Instant.parse("2026-10-25T04:00:00Z"), ZoneId.of("Asia/Seoul")));
@@ -64,8 +65,9 @@ class StudyTimeConditionTest {
                 new PlanBriefOp("ADD", null, "TIME_BUDGET", text, "USER", "THIS_DRAFT", null, null, null, null, null,
                         null, "DAY", "15:00", "20:00", text)), null,
                 List.of(new PlanBriefService.UserUtterance(300L, text)));
-        assertThat(view.items().get(0).speaker()).isEqualTo("ASSISTANT");
-        assertThat(view.items().get(0).timeCondition().adopted()).isFalse();
+        assertThat(view.items().get(0).speaker()).isEqualTo("USER");
+        assertThat(view.items().get(0).timeCondition().adopted()).isTrue();
+        assertThat(view.items().get(0).timeCondition().windows().get(0).start()).isEqualTo(LocalTime.of(14, 0));
     }
 
     @Test
@@ -155,14 +157,31 @@ class StudyTimeConditionTest {
 
     @Test
     void 원문에_없는_값과_구절은_버리지_않고_이유를_남긴다() {
+        // (2026-11-28) 예전에는 값이 원문과 다르면 구간을 버렸다(VERIFY_FAILED). 이제 원문에서 읽은 값으로 쓰고 알린다.
         StudyTimeCondition wrongValue = interpret(List.of(window("2시부터 8시까지", "15:00", "20:00")),
                 said("2시부터 8시까지 공부", 13, 0));
-        assertThat(wrongValue.status()).isEqualTo(StudyTimeCondition.VERIFY_FAILED);
-        assertThat(wrongValue.issues()).extracting(StudyTimeCondition.Issue::code).containsExactly("VALUE_MISMATCH");
+        assertThat(wrongValue.adopted()).isTrue();
+        assertThat(wrongValue.windows().get(0).start()).isEqualTo(LocalTime.of(14, 0));
+        assertThat(wrongValue.windows().get(0).end()).isEqualTo(LocalTime.of(20, 0));
+        assertThat(wrongValue.notes()).anyMatch(n -> n.contains("말한 구절"));
 
         StudyTimeCondition notSaid = interpret(List.of(window("3시부터 9시까지", "15:00", "21:00")),
                 said("2시부터 8시까지 공부", 13, 0));
         assertThat(notSaid.issues()).extracting(StudyTimeCondition.Issue::code).containsExactly("NOT_FOUND");
+    }
+
+    @Test
+    void 지금부터_12시나_1시까지는_버리지_않고_오늘_밤_구간이_된다() {
+        // 대화 2182(2026-11-28 22:04): 구간이 VALUE_MISMATCH로 버려져 계획이 다음 날 하루를 채웠다.
+        String text = "지금 전과목 훑으면서 12시나 1시까지 공부하려고 하는데 지금 주차 자료에서 역순으로 공부하려고 해 계획 짜줘";
+        StudyTimeCondition c = StudyTimeInterpreter.interpret(
+                List.of(window("12시나 1시까지 공부하려고", "22:05", "01:00")), null,
+                List.of(new StudyTimeInterpreter.Utterance(1L, text, DAY.atTime(22, 4))), DAY, 2, true);
+        assertThat(c.adopted()).isTrue();
+        assertThat(c.windows()).hasSize(1);
+        assertThat(c.windows().get(0).date()).isEqualTo(DAY);
+        assertThat(c.windows().get(0).end()).isEqualTo(LocalTime.of(1, 0));
+        assertThat(c.windows().get(0).endsNextDay()).isTrue();
     }
 
     @Test

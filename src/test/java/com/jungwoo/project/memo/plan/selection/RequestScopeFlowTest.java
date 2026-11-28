@@ -165,7 +165,8 @@ class RequestScopeFlowTest {
     }
 
     @Test
-    void 원문과_값이_다른_시간은_예산에_쓰지_않는다() {
+    void 원문과_값이_다른_시간은_원문에서_읽은_값으로_예산에_쓴다() {
+        // (2026-11-28) 예전에는 모델 값(12:00)이 원문("오후4시까지")과 다르면 시간을 버렸다(VERIFY_FAILED). 이제 원문 값을 쓴다.
         PlanSelectionFixture f = new PlanSelectionFixture();
         f.enableScopes();
         f.course(1, "자료구조");
@@ -183,10 +184,8 @@ class RequestScopeFlowTest {
         Generated generated = f.generate(f.spec(com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.CONVERSATION_HEADER + "\n- 월요일 오후4시까지 가능해\n", null),
                 com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.Options.none());
 
-        assertThat(f.planPrompt()).doesNotContain("[사용자가 말한 시간]");
-        assertThat(generated.extras().scopeReport().studyTime()).isNull();
-        // 버리지 않고 왜 쓰지 않았는지 남긴다 — 화면이 "말한 시간을 확인하지 못했어요"를 보인다.
-        assertThat(generated.extras().scopeReport().timeCondition().status()).isEqualTo("VERIFY_FAILED");
+        assertThat(f.planPrompt()).contains("[사용자가 말한 시간]").contains("~16:00");
+        assertThat(generated.extras().scopeReport().timeCondition().status()).isEqualTo("ADOPTED");
     }
 
     @Test

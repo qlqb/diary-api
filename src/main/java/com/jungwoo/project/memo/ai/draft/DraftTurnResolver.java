@@ -51,7 +51,7 @@ public final class DraftTurnResolver {
 
     /** 서버 고정 문구. 실패·미완료·이행률 계열 표현을 쓰지 않는다. */
     static final String PROPOSE_SUFFIX = " 검토 후 적용해 주세요.";
-    static final String PERIOD_PLAN_OFFER_LINE = "기간 계획은 아래 버튼을 누르면 만들어져요.";
+    public static final String PERIOD_PLAN_OFFER_LINE = "기간 계획은 아래 버튼을 누르면 만들어져요.";
     static final String USER_TRIGGERED_MISSING_TEMPLATE = "%s은(는) %s만 알려주시면 이어서 만들게요.";
     public static final List<String> ANCHOR_CONFIRM_QUICK_REPLIES = List.of("첫 수업 전만", "수업 전마다");
     public static final List<String> YES_NO_QUICK_REPLIES = List.of("네", "아니요");
@@ -840,7 +840,7 @@ public final class DraftTurnResolver {
 
     // ---- 유틸 ----
 
-    static boolean isQuestion(String reply) {
+    public static boolean isQuestion(String reply) {
         return reply != null && reply.contains("?");
     }
 

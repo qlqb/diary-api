@@ -561,7 +561,14 @@ public class SchedulePreviewService {
             return "미리보기 범위 밖";
         }
         boolean inside = windows.stream().anyMatch(w -> !w.startAt().isAfter(start) && !w.endAt().isBefore(end));
-        if (!inside) {
+        /*
+         * (2026-11-28) 빈 시간이 전부 하루 기본 창(근거 없는 추정)이면 그 창은 AI가 고른 시각을 막을 근거가 아니다. 예전에는
+         * 자정에서 끝나는 기본 창 때문에 "1시까지"의 00:20 항목이 다음 날 오전으로 옮겨졌다. 이제 사용자가 말했거나 확인된
+         * 빈 시간이 있을 때만 그 밖을 막는다. 다른 일정과의 겹침·마감은 그대로 본다.
+         */
+        boolean onlyGuessed = windows.stream()
+                .allMatch(w -> w.source() == com.jungwoo.project.memo.scheduling.domain.AvailabilitySource.DEFAULT_INFERENCE);
+        if (!inside && !onlyGuessed) {
             return "빈 시간 밖";
         }
         if (busy.stream().anyMatch(b -> b.overlaps(start, end))) {

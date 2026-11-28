@@ -202,6 +202,13 @@ class SchedulePreviewServiceTest {
         assertThat(SchedulePreviewService.suggestedSlotProblem(java.time.LocalDateTime.of(2026, 8, 10, 19, 0),
                 java.time.LocalDateTime.of(2026, 8, 10, 19, 45), now, TODAY, TODAY, win, busy, null,
                 java.time.LocalDateTime.of(2026, 8, 10, 19, 30))).isEqualTo("마감 뒤");
+
+        // (2026-11-28) 빈 시간이 전부 기본 추정이면 그 밖이어도 막지 않는다 — "1시까지"의 자정 넘은 항목(대화 2182).
+        var guessed = List.of(new com.jungwoo.project.memo.scheduling.domain.AvailabilityWindow(
+                java.time.LocalDateTime.of(2026, 8, 10, 18, 23), java.time.LocalDateTime.of(2026, 8, 11, 0, 0),
+                com.jungwoo.project.memo.scheduling.domain.AvailabilitySource.DEFAULT_INFERENCE, null, null));
+        assertThat(SchedulePreviewService.suggestedSlotProblem(java.time.LocalDateTime.of(2026, 8, 10, 23, 30),
+                java.time.LocalDateTime.of(2026, 8, 11, 0, 15), now, TODAY, TODAY, guessed, busy, null, null)).isNull();
     }
 
     @Test
