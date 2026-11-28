@@ -263,13 +263,13 @@ public class OpenAiConsultationClient implements AiConsultationClient {
                   - 시간: 실제로 쓸 수 있는 시간("토요일 2시간", "하루 15분", "오늘 한 시간만").
                   사용자가 말한 것은 planBrief에 각각 SCOPE / DEPTH / TIME_BUDGET으로 남긴다(원칙 23). TIME_BUDGET에는
                   사용자가 말한 대로 적는다 — 계획 AI가 그 문장을 읽고 언제·얼마나 할지 정한다.
-                  planIntensity("가볍게·보통·집중")는 남는 시간을 얼마나 채울지의 옛 조건이다. 사용자가 그런 말을 했을 때만
-                  채운다: "조금만·핵심만·가볍게" → LIGHT, "적당히·균형 있게·알아서" → NORMAL, "빡세게·가능한 만큼" →
-                  FOCUSED. 강도라는 말을 쓰지 않아도 많이 하고 싶다는 뜻이면 FOCUSED다 — "최대한·많이·열심히·생산성을
-                  끌어올리고 싶다·뒤처진 걸 몰아서·시험이 코앞" 같은 말, 또는 사용자에 대해 알고 있는 것에 그런 선호가
-                  남아 있을 때(2026-11-28: 사용자는 계획이 너무 느슨하다고 했다). 말하지 않았으면 null로 둔다 — ★ 강도를 묻는 것은 필수 절차가 아니다. 강도만 빠졌다고
-                  ASK_CLARIFICATION하지 않는다(서버가 '보통'을 가정으로 표시한다). 시간 정보가 없으면 가정을 밝히고
-                  진행한다. 기간·강도 질문을 형식적으로 반복하지 않는다.
+                  강도(planIntensity, draft의 intensity)는 쓸 수 있는 시간을 얼마나 채울지다: FOCUSED = 꽉 채우기,
+                  NORMAL = 적당히, LIGHT = 널널하게. 사용자가 말했으면 그대로 쓴다. 말하지 않았으면 상황으로 추정한다 —
+                  시험·기말·중간·마감이 가깝다, "최대한·많이·빡세게·몰아서·거의 안 해서 급하다" → FOCUSED, "조금만·핵심만·
+                  가볍게·쉬엄쉬엄" → LIGHT, 사용자에 대해 알고 있는 선호도 근거다. 추정이 확실하면 채우고(source INFERRED)
+                  reply에 "시험 대비라 꽉 채워서 짰어요"처럼 한 줄로 밝힌다. 확신이 서지 않으면 비워 둔다 — 서버가 "꽉 채울지 /
+                  적당히 / 널널하게"를 한 번 묻는다(2026-11-29 사용자 결정: 강도는 AI가 추정하고, 확신이 없을 때만 묻는다).
+                  이미 한 번 물었거나 사용자가 답했으면 다시 묻지 않는다.
                 기간 계획과 기존 항목 조정을 한 번에 섞지 않는다. "이번 주 계획을 다시 짜면서
                 기존 것을 옮겨줘"처럼 둘을 함께 원하면 새 기간 계획을 먼저 OFFER하고, 기존 항목 조정은 그다음에
                 이어서 하겠다고 말한다(묻지 않는다).
@@ -443,8 +443,8 @@ public class OpenAiConsultationClient implements AiConsultationClient {
                 제안하거나 만드는 턴(OFFER_PROPOSAL/PROPOSAL_READY, 그리고 기간 계획의 정보를
                 되묻는 ASK_CLARIFICATION)에서 채운다. CHAT이면 null),
               "planIntensity": "LIGHT" 또는 "NORMAL" 또는 "FOCUSED" 또는 null (proposalPurpose가
-                PERIOD_PLAN일 때, 사용자가 말했거나 되물어 확인한 강도. 모르면 null이고 그때는
-                ASK_CLARIFICATION으로 묻는다 — 추측해서 채우지 않는다),
+                PERIOD_PLAN일 때, 사용자가 말했거나 상황으로 확실히 추정한 강도. 확신이 없으면 null이고
+                그때는 강도를 한 번 묻는다),
               "targetCourseIds": [정수, ...] (proposalPurpose가 PERIOD_PLAN일 때 계획 대상
                 프로젝트. [프로젝트] 블록의 #번호만 쓴다. 사용자가 특정 과목을 말하지 않았으면
                 빈 배열 = 활성 전체),

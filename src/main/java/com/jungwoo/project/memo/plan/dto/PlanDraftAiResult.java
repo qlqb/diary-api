@@ -25,8 +25,22 @@ public record PlanDraftAiResult(
         /** 이 기간에 이미 있는 계획 항목([이 기간에 이미 있는 일정])을 어떻게 할지. 없으면 전부 유지. */
         List<ExistingItemOut> existingItems,
         /** 최종 판단에 핵심 근거가 더 필요할 때의 추가 읽기 요청. 서버가 상한 안에서 한 번만 들어준다. */
-        MoreEvidenceOut moreEvidence
+        MoreEvidenceOut moreEvidence,
+        /**
+         * (2026-11-29) 계획을 어떻게 짰는지의 판단 기록 — 요청을 어떻게 읽었나, 날마다 쓸 수 있는 시간과 넣은 시간, 내용 분량과
+         * 시간의 비교, 순서·포기한 것, 스스로 점검. 계획을 제약하지 않고 화면에도 보이지 않는다. 로그와
+         * plan_generation_traces(PLAN_RESPONSE)에 남겨 계획이 만들어지는 과정을 이해하는 데 쓴다. 모양은 프롬프트가 정하고
+         * 서버는 해석하지 않으므로 그대로 받는다.
+         */
+        com.fasterxml.jackson.databind.JsonNode planningTrace
 ) {
+
+    /** planningTrace가 없던 때의 생성자(테스트·옛 경로 호환). */
+    public PlanDraftAiResult(String title, String goalSummary, Integer targetMinutes, String targetMinutesReason,
+                             StrategyOut strategy, List<PlanDraftAiItem> items, List<ExistingItemOut> existingItems,
+                             MoreEvidenceOut moreEvidence) {
+        this(title, goalSummary, targetMinutes, targetMinutesReason, strategy, items, existingItems, moreEvidence, null);
+    }
 
     /**
      * 계획 전체의 판단.

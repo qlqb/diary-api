@@ -645,14 +645,15 @@ public final class DraftTurnResolver {
                             + " 채운 뒤 다시 말씀해 주시겠어요?";
             case DraftSlotRegistry.TITLE -> "이 일정을 뭐라고 부를까요?";
             case DraftSlotRegistry.INTENSITY ->
-                    "이번 기간의 남는 시간 중 어느 정도를 공부로 채울까요? 가볍게 / 보통 / 집중 중에 골라주세요.";
+                    "이번 계획은 시간을 얼마나 채울까요? 꽉 채우기 / 적당히 / 널널하게 중에 골라 주세요.";
             default -> draft.getLabel() + "의 " + fieldNoun(field) + "을(를) 알려주시겠어요?";
         };
     }
 
     private static List<String> quickRepliesForMissing(String field) {
         if (DraftSlotRegistry.INTENSITY.equals(field)) {
-            return List.of("가볍게", "보통", "집중");
+            // (2026-11-29) 사용자 말로 바꿨다. 답은 상담 AI가 강도(FOCUSED/NORMAL/LIGHT)로 읽는다.
+            return List.of("꽉 채우기", "적당히", "널널하게");
         }
         if (DraftSlotRegistry.MISSING_WORK_LOOKUP.equals(field)) {
             return List.of("다시 시도", "취소");

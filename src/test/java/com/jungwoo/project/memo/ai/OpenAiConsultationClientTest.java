@@ -213,12 +213,12 @@ class OpenAiConsultationClientTest {
         assertThat(prompt).contains("PERIOD_PLAN(기간 계획)");
         assertThat(prompt).contains("EXECUTION_CHANGE(실행 조정·단건)");
         // (2026-09-19) 강도는 필수 질문이 아니고, 범위·깊이·시간은 서로 다른 조건이다.
-        assertThat(prompt).contains("강도를 묻는 것은 필수 절차가 아니다");
+        // (2026-11-29) 강도는 상황으로 추정하고, 확신이 없을 때만 한 번 묻는다.
+        assertThat(prompt).contains("확신이 서지 않으면 비워 둔다");
         assertThat(prompt).contains("범위·깊이·시간은 서로 다른 조건이다");
         assertThat(prompt).contains("TIME_BUDGET");
-        assertThat(prompt).contains("\"조금만·핵심만·가볍게\" → LIGHT");
-        // (2026-11-28) 강도라는 말이 없어도 많이 하고 싶다는 뜻이면 집중으로 읽는다.
-        assertThat(prompt).contains("많이 하고 싶다는 뜻이면 FOCUSED다").contains("생산성을");
+        assertThat(prompt).contains("FOCUSED = 꽉 채우기").contains("LIGHT = 널널하게");
+        assertThat(prompt).contains("시험·기말·중간·마감이 가깝다");
         assertThat(prompt).contains("같은 확인을 두 번 하지 않는다");
         assertThat(prompt).contains("\"consult\": {");
         assertThat(prompt).contains("기간 계획과 기존 항목 조정을 한 번에 섞지 않는다");

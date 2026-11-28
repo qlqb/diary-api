@@ -253,7 +253,7 @@ class ProjectCoverageFlowTest {
         ArgumentCaptor<List<PlanGenerationTraceService.Entry>> captor = ArgumentCaptor.forClass(List.class);
         verify(traces).save(anyLong(), anyString(), captor.capture());
         List<PlanGenerationTraceService.Entry> entries = captor.getValue();
-        assertThat(entries).extracting(PlanGenerationTraceService.Entry::callKind).containsExactly("SELECTION", "PLAN");
+        assertThat(entries).extracting(PlanGenerationTraceService.Entry::callKind).containsExactly("SELECTION", "PLAN", "PLAN_RESPONSE"); // (2026-11-29) 응답 원문도 남긴다
         // 선택 호출: 두 구간이 목록으로 전달됐다. 계획 호출: 고른 한 구간만 원문으로 전달됐다.
         assertThat(entries.get(0).sectionIds()).containsExactlyInAnyOrder(101L, 102L);
         assertThat(entries.get(0).deliveredSectionIds()).isEmpty();

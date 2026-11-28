@@ -119,8 +119,9 @@ public class PeriodPlanDraftGenerator {
 
     /**
      * 기간 계획의 항목 개수 안전 상한. 개수는 주 제약이 아니다(§5-1-1). "확실히 뭔가 잘못됐다"는 폭주 방지선으로만 둔다.
+     * (2026-11-29) 30 → 500. 개수는 계획 AI가 정한다 — 프롬프트에도 상한을 알리지 않는다. 30이면 31일 시험 대비를 꽉 채울 수 없다.
      */
-    public static final int MAX_ITEMS = 30;
+    public static final int MAX_ITEMS = 500;
 
     /** 이 일수까지는 학습 예산이 상한 안에 들어온다. 넘으면 예산을 상한으로 깎는다. */
     public static final int SHORT_PLAN_DAYS = 7;
@@ -195,11 +196,13 @@ public class PeriodPlanDraftGenerator {
     /** 구간 하나에 싣는 원문 글자 상한의 단계. 예산에 맞을 때까지 앞에서부터 시도한다. */
     static final int[] RETRIEVAL_CAPS = {2400, 1600, 1000, 600, 300};
 
-    @Value("${ai.planning.max-completion-tokens:8000}")
-    private int maxCompletionTokens = 8000;
+    // (2026-11-29) 8000 → 32000. 항목 개수 상한을 걷고 판단 기록(planningTrace)을 자세히 받으므로 출력이 길다.
+    @Value("${ai.planning.max-completion-tokens:32000}")
+    private int maxCompletionTokens = 32000;
 
-    @Value("${ai.request.timeout-seconds:90}")
-    private int requestTimeoutSeconds = 90;
+    // (2026-11-29) 계획 호출만 따로 300초. 공용 ai.request.timeout-seconds(90)로는 긴 출력이 끊긴다.
+    @Value("${ai.planning.request-timeout-seconds:300}")
+    private int requestTimeoutSeconds = 300;
 
     @Value("${spring.ai.openai.chat.model:gpt-5.6-luna}")
     private String modelName = "gpt-5.6-luna";
@@ -777,7 +780,8 @@ public class PeriodPlanDraftGenerator {
         traceEntries.add(planTrace("PLAN", prompt, inputs, catalogs));
         PlanDraftAiResult ai;
         try {
-            ai = callWithRecovery(spec, prompt, days, maxItems, generationId, budget, GenerationBudget.Call.PLAN, 1);
+            ai = callWithRecovery(spec, prompt, days, maxItems, generationId, budget, GenerationBudget.Call.PLAN, 1,
+                    traceEntries);
         } catch (RuntimeException e) {
             saveTraces(spec.userId(), generationId, traceEntries); // 실패한 회차일수록 무엇을 보냈는지가 필요하다.
             throw e;
@@ -816,7 +820,7 @@ public class PeriodPlanDraftGenerator {
                 PlanDraftAiResult firstDraft = ai;
                 try {
                     ai = callWithRecovery(spec, prompt, days, maxItems, generationId, budget,
-                            GenerationBudget.Call.PLAN_MORE_EVIDENCE, 2);
+                            GenerationBudget.Call.PLAN_MORE_EVIDENCE, 2, traceEntries);
                 } catch (RuntimeException e) {
                     // 추가 읽기는 선택적이다 — 실패하면 처음 읽은 범위의 초안을 그대로 쓴다.
                     log.warn("계획 초안: 추가 읽기 뒤 계획 호출 실패 — 첫 초안을 쓴다. workflowId={}", generationId);
@@ -1953,6 +1957,18 @@ public class PeriodPlanDraftGenerator {
 
             구조화 JSON:
             {
+              "planningTrace": {
+                "readRequest": "요청을 어떻게 읽었는지 — 기간, 날마다 공부하겠다는 시간, 시험 대비인지, 범위·순서, 애매한 말을 어떻게 정했는지",
+                "intensityMeaning": "[시간]의 강도를 이번 계획에서 어떻게 적용했는지",
+                "days": [{"date": "YYYY-MM-DD", "freeTime": "그날 쓸 수 있다고 본 시간대(등록 일정·잠·식사·이동을 뺀 것)",
+                          "usableMinutes": 정수, "plannedMinutes": 정수, "why": "그만큼 채운(또는 덜 채운) 이유"}],
+                "contentUnits": [{"courseId": 정수 또는 null, "unit": "주차·단원·자료 단위", "minutes": 정수,
+                                  "basis": "근거(refIds) 또는 일반 진도 추정"}],
+                "contentVsTime": "필요한 내용 분량 합과 쓸 수 있는 시간 합, 남거나 모자랄 때 어떻게 했는지",
+                "ordering": "순서·간격(역순·과목 번갈아·복습 간격)을 그렇게 정한 이유",
+                "tradeoffs": ["줄이거나 포기한 것과 이유"],
+                "selfCheck": "다 짠 뒤 스스로 점검한 결과 — 요청과 어긋난 곳, 남은 빈 시간, 한쪽에 몰린 곳"
+              },
               "title": "계획 제목 (짧게)",
               "goalSummary": "이 기간에 무엇을 이루려는지 한 문장",
               "strategy": {
@@ -2006,12 +2022,16 @@ public class PeriodPlanDraftGenerator {
               같은 날), 수업 전 준비는 그 수업 전에 둔다. 같은 날 항목 사이는 조금 띄운다. 잠·식사는 상식대로 비워 둔다.
             - 하루에 얼마나 할지는 사용자가 말한 것을 따르고, 말하지 않았으면 [시간]의 강도와 상식으로 정한다.
             - 시간에 대해 가정한 것(애매한 말을 어떻게 읽었는지, 잠·식사 시간)은 assumptions에 한 줄로 적는다.
+            - planningTrace는 생략하지 않고 자세히 적는다. 날마다(days) 얼마를 쓸 수 있다고 봤고 얼마를 넣었는지, 왜 그런지를
+              빠짐없이 적는다. 이 기록은 사용자에게 보이지 않고 계획이 어떻게 만들어졌는지 이해하는 데 쓴다.
             - timeReason에는 그 날·그 시각을 고른 이유를 사람이 읽을 말로 한 줄 적는다(예: "월 자료구조 수업이 12시에 끝난 뒤").
             - 일일 반복: 합의가 "매일 15분"처럼 실행 빈도(반복 빈도)이면 기간의 날짜마다 항목 하나를 만들고 각 항목에 그 날짜를
               적는다. "하루 15분까지"처럼 상한만 합의됐으면 매일 항목을 만들지 않는다.
               [이 기간에 이미 있는 일정]에서 날짜가 다른 일일 실행은 중복이 아니다(같은 날짜에 같은 내용이 둘일 때만 중복이다).
 
             [무엇을 할지]
+            - 항목 하나는 과목 하나다(courseId 하나). 여러 과목을 한 항목에 묶지 않는다 — 과목별로 따로 만든다.
+            - 항목 개수는 네가 정한다. 상한은 없다. [시간]의 강도대로 시간을 채우는 데 필요한 만큼 만든다.
             - 항목은 앉아서 바로 시작할 수 있는 구체적인 학습 행동이다. 제목에 과목·대상·행동이 드러나고, description은
               "행동 1~3개 · 완료: 확인 가능한 기준" 형식이다(doneCriteria에도 같은 기준). "개념 정리", "복습"처럼 무엇을 할지
               다시 판단해야 하는 표현은 쓰지 않는다.
@@ -2044,9 +2064,14 @@ public class PeriodPlanDraftGenerator {
      */
     static String intensityWord(PlanIntensity intensity) {
         return switch (intensity == null ? PlanIntensity.DEFAULT : intensity) {
-            case LIGHT -> "가볍게";
-            case NORMAL -> "보통";
-            case FOCUSED -> "집중(많이 하고 싶어 한다)";
+            /*
+             * (2026-11-29) 강도는 "얼마나 채울지"다. 숫자 비율은 쓰지 않고 뜻만 준다. 대화 2185에서 "집중(많이 하고 싶어 한다)"
+             * 한 마디로는 범위를 한 번 훑고 멈춰 14시간 중 6시간만 채웠다.
+             */
+            case LIGHT -> "널널하게 — 핵심만 가볍게 넣고 쉬는 시간을 넉넉히 둔다";
+            case NORMAL -> "적당히 — 쓸 수 있는 시간의 상당 부분을 쓰되 무리하지 않게 쉬는 시간을 둔다";
+            case FOCUSED -> "꽉 채우기 — 쓸 수 있는 시간을 최대한 채운다(등록 일정·잠·식사·이동과 짧은 휴식만 비운다). "
+                    + "범위를 한 바퀴 다 돌았으면 남는 시간은 문제풀이·셀프 테스트·2회독·약한 부분 다시 보기로 채운다";
         };
     }
 
@@ -2056,13 +2081,15 @@ public class PeriodPlanDraftGenerator {
 
     /** 정상 호출 1회 + (읽을 수 없는 응답이면, 상한 안에서) 복구 호출 1회. */
     private PlanDraftAiResult callWithRecovery(Spec spec, PlanPrompt prompt, int days, int maxItems, String workflowId,
-                                               GenerationBudget budget, GenerationBudget.Call kind, int round) {
+                                               GenerationBudget budget, GenerationBudget.Call kind, int round,
+                                               List<com.jungwoo.project.memo.plan.trace.PlanGenerationTraceService.Entry> responses) {
         if (!budget.canCallNormal()) {
             log.warn("계획 초안: 정상 호출 상한({})에 닿아 계획 호출을 하지 않는다. workflowId={}", budget.maxNormalCalls(),
                     workflowId);
             throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
         }
-        PlanDraftAiResult ai = callAi(spec, prompt.text(), days, maxItems, workflowId, budget, kind, round, false);
+        PlanDraftAiResult ai = callAi(spec, prompt.text(), days, maxItems, workflowId, budget, kind, round, false,
+                responses);
         if (ai != null) {
             return ai;
         }
@@ -2072,7 +2099,7 @@ public class PeriodPlanDraftGenerator {
         }
         log.info("계획 초안: 구조화 응답을 읽지 못해 복구 호출 1회. workflowId={}", workflowId);
         ai = callAi(spec, prompt.text() + RECOVERY_SUFFIX, days, maxItems, workflowId, budget,
-                GenerationBudget.Call.PLAN_RECOVERY, round, true);
+                GenerationBudget.Call.PLAN_RECOVERY, round, true, responses);
         if (ai == null) {
             throw new ServiceUnavailableException(ErrorCode.AI_GENERATION_FAILED);
         }
@@ -2084,7 +2111,8 @@ public class PeriodPlanDraftGenerator {
      * 호출을 할지 정한다.
      */
     private PlanDraftAiResult callAi(Spec spec, String userPrompt, int days, int maxItems, String workflowId,
-                                     GenerationBudget budget, GenerationBudget.Call kind, int round, boolean recovery) {
+                                     GenerationBudget budget, GenerationBudget.Call kind, int round, boolean recovery,
+                                     List<com.jungwoo.project.memo.plan.trace.PlanGenerationTraceService.Entry> responses) {
         Long userId = spec.userId();
         log.info("계획 초안 프롬프트: userId={}, 글자={}자, 추정토큰(여유 없음)={}, 호출={}, workflowId={}", userId,
                 userPrompt.length(), tokenEstimator.rawCall(SYSTEM_PROMPT, userPrompt), kind, workflowId);
@@ -2124,6 +2152,7 @@ public class PeriodPlanDraftGenerator {
 
         AiStreamParser.Result result = parser.finish();
         String finishReason = lastFinishReason.get();
+        recordResponse(responses, kind, result, finishReason, out);
         if (AiChatResponseUtils.isTruncatedByTokenLimit(finishReason)) {
             log.warn("계획 초안 생성: 출력이 토큰 상한({})에서 잘림. userId={}, days={}, maxItems={}, outputTokens={}",
                     maxCompletionTokens, userId, days, maxItems, out);
@@ -2140,6 +2169,12 @@ public class PeriodPlanDraftGenerator {
         }
         try {
             PlanDraftAiResult parsed = objectMapper.readValue(result.structuredJson(), PlanDraftAiResult.class);
+            if (parsed.planningTrace() != null && !parsed.planningTrace().isNull()) {
+                log.info("계획 초안 판단 기록: userId={}, workflowId={}, 호출={}, planningTrace={}", userId, workflowId, kind,
+                        parsed.planningTrace());
+            } else {
+                log.info("계획 초안 판단 기록 없음: userId={}, workflowId={}, 호출={}", userId, workflowId, kind);
+            }
             budget.record(kind, round, in, out, latency, true, recovery ? "복구 호출" : null);
             recordUsage(userId, lastUsage.get(), UsageResultStatus.SUCCESS, null, workflowId);
             return parsed;
@@ -2150,6 +2185,29 @@ public class PeriodPlanDraftGenerator {
                     workflowId);
             return null;
         }
+    }
+
+    /**
+     * (2026-11-29) 계획 호출의 응답 원문(자연어 + 구조화 JSON, planningTrace 포함)을 plan_generation_traces에 "<호출>_RESPONSE"로
+     * 남긴다. 입력(user_prompt)과 같은 generation_id로 묶여 "무엇을 보냈고 무엇을 받았나"를 한 번에 볼 수 있다. 응답은
+     * user_prompt 칸에 담는다(칸 이름과 달리 이 행은 응답이다 — 새 칸을 만들지 않으려고). 읽지 못한 응답도 남긴다.
+     */
+    private void recordResponse(List<com.jungwoo.project.memo.plan.trace.PlanGenerationTraceService.Entry> responses,
+                                GenerationBudget.Call kind, AiStreamParser.Result result, String finishReason,
+                                Integer outputTokens) {
+        if (responses == null || result == null) {
+            return;
+        }
+        StringBuilder text = new StringBuilder();
+        text.append("[finishReason] ").append(finishReason).append(" · outputTokens=").append(outputTokens).append('\n');
+        if (result.reply() != null) {
+            text.append(result.reply().strip()).append('\n');
+        }
+        text.append(AiStreamParser.DELIMITER).append('\n');
+        text.append(result.structuredJson() != null ? result.structuredJson()
+                : result.unemittedTail() == null ? "" : result.unemittedTail());
+        responses.add(new com.jungwoo.project.memo.plan.trace.PlanGenerationTraceService.Entry(kind.name() + "_RESPONSE",
+                planModel(), outputTokens, null, text.toString(), List.of(), List.of(), List.of(), List.of(), List.of()));
     }
 
     private String buildUserPrompt(Spec spec, List<Course> courses, AvailabilityEstimateResult availability,
@@ -2178,7 +2236,8 @@ public class PeriodPlanDraftGenerator {
         sb.append("[시간]\n")
                 .append("지금은 ").append(today).append(' ').append(now.toLocalTime().format(TIME_FMT)).append("이다. ")
                 .append("강도: ").append(intensityWord(spec.intensity())).append(".\n")
-                .append("항목은 최대 ").append(maxItems).append("개다(넘으면 안 되는 최대치).\n\n");
+                // (2026-11-29) "항목은 최대 N개" 문장을 뺐다. 항목 개수는 계획 AI가 정한다.
+                .append('\n');
         appendScopes(sb, inputs.scopes(), inputs.catalogs(), collector);
 
         appendAvailabilityBlocks(sb, availability, available, confidence, spec.intensity(), target, collector);

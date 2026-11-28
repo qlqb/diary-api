@@ -96,6 +96,9 @@ public final class DraftPromptBuilder {
                   date("YYYY-MM-DD", anchor가 없을 때), startTime("HH:mm", anchor가 없을 때),
                   durationMinutes, dateRange({"from":"YYYY-MM-DD","to":"YYYY-MM-DD"}, anchor일 때 선택)
                 - CREATE_PERIOD_PLAN: startDate, endDate, intensity("LIGHT"|"NORMAL"|"FOCUSED")
+                  intensity는 시간을 얼마나 채울지다: "꽉 채우기"=FOCUSED, "적당히"=NORMAL, "널널하게"=LIGHT. 사용자가 말하지
+                  않았어도 시험·마감·"최대한" 같은 상황으로 확실히 추정되면 INFERRED로 채운다. 확신이 없으면 비워 둔다 —
+                  서버가 한 번 묻는다.
                 "1시간"은 durationMinutes=60이다. 날짜는 시스템 프롬프트의 현재 시간 정보를 기준으로 실제 날짜로 적는다.
                 "근무 후", "퇴근하고", "끝나고 나서"는 AFTER_EACH_WORK_SHIFT다. "근무 전", "출근 전",
                 "가기 전에"는 BEFORE_EACH_WORK_SHIFT다. "이번 주"처럼 기간을 말하면 그 실제 날짜를

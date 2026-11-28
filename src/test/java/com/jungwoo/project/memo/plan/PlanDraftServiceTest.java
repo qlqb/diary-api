@@ -313,7 +313,7 @@ class PlanDraftServiceTest {
         }
         // 상한은 기간과 무관하게 하나다.
         verify(aiProposalService, times(3))
-                .createFromItems(anyLong(), any(), any(), any(), any(), any(), any(), eq(30), any());
+                .createFromItems(anyLong(), any(), any(), any(), any(), any(), any(), eq(PeriodPlanDraftGenerator.MAX_ITEMS), any()); // (2026-11-29) 상한 30 → 500(폭주 방지선)
     }
 
     @Test
@@ -324,7 +324,7 @@ class PlanDraftServiceTest {
         service.createDraft(USER_ID, PlanDraftRequest.builder()
                 .startDate(START).endDate(START.plusDays(29)).build());
 
-        verify(aiProposalService).createFromItems(anyLong(), any(), any(), any(), any(), any(), any(), eq(30), any());
+        verify(aiProposalService).createFromItems(anyLong(), any(), any(), any(), any(), any(), any(), eq(PeriodPlanDraftGenerator.MAX_ITEMS), any()); // (2026-11-29) 상한 30 → 500(폭주 방지선)
     }
 
     /*
@@ -341,14 +341,14 @@ class PlanDraftServiceTest {
         PlanDraftResponse draft = service.createDraft(USER_ID, PlanDraftRequest.builder()
                 .startDate(START).endDate(START.plusDays(30)).build());
 
-        // 7,980 × 85% = 6,783 → 15분 내림 6,780. 상한 3,600으로 깎인다.
-        assertThat(draft.getTargetMinutes()).isEqualTo(3600);
+        // 7,980 × 85% = 6,783 → 15분 내림 6,780. (2026-11-29) 항목 상한이 500개라 깎이지 않는다(예전에는 3,600).
+        assertThat(draft.getTargetMinutes()).isEqualTo(6780);
         assertThat(draft.isTargetCappedByItemLimit()).isFalse();
         assertThat(draft.getUncoveredMinutes()).isNull();
         assertThat(draft.getEstimatedAvailableMinutes()).isEqualTo(7980);
         // 저장되는 목표도 깎인 값이다 — 스냅샷과 화면이 어긋나지 않는다.
         verify(aiProposalMapper).updatePlanMetadata(eq(77L), eq(USER_ID), any(), any(),
-                eq(PlanIntensity.FOCUSED), eq(3600), any(), any());
+                eq(PlanIntensity.FOCUSED), eq(6780), any(), any());
 
         ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
         verify(aiConsultationClient).streamTurn(org.mockito.ArgumentMatchers.argThat((String s) -> !com.jungwoo.project.memo.plan.selection.PlanSelectionFixture.isSelection(s)), userPrompt.capture(), anyInt());
@@ -370,14 +370,14 @@ class PlanDraftServiceTest {
         ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
         verify(aiConsultationClient).streamTurn(org.mockito.ArgumentMatchers.argThat((String s) -> !com.jungwoo.project.memo.plan.selection.PlanSelectionFixture.isSelection(s)), userPrompt.capture(), anyInt());
         assertThat(userPrompt.getValue())
-                .contains("강도: 집중")
+                .contains("강도: 꽉 채우기") // (2026-11-29) 강도는 "얼마나 채울지"의 뜻을 준다(숫자 없이)
                 .contains("지금은 ")
                 .doesNotContain("80%")
                 .doesNotContain("절반 이상")
                 .doesNotContain("[사용자가 말한 시간]")
                 .doesNotContain("[남는 시간")
                 .doesNotContain("학습 예산");
-        assertThat(PeriodPlanDraftGenerator.intensityWord(PlanIntensity.LIGHT)).isEqualTo("가볍게");
+        assertThat(PeriodPlanDraftGenerator.intensityWord(PlanIntensity.LIGHT)).startsWith("널널하게");
         assertThat(PeriodPlanDraftGenerator.intensityWord(null)).isEqualTo(PeriodPlanDraftGenerator.intensityWord(PlanIntensity.DEFAULT));
     }
 
@@ -398,6 +398,20 @@ class PlanDraftServiceTest {
     }
 
     @Test
+    void systemPrompt_letsTheAiDecideCount_onePerCourse_andAsksForAPlanningTrace() {
+        // (2026-11-29) 개수 상한 없음, 항목 하나는 과목 하나, 계획을 어떻게 짰는지 자세히 기록(planningTrace).
+        givenAiResponse(null, null);
+        service.createDraft(USER_ID, request(null));
+        ArgumentCaptor<String> systemPrompt = ArgumentCaptor.forClass(String.class);
+        verify(aiConsultationClient).streamTurn(systemPrompt.capture(), org.mockito.ArgumentMatchers.argThat((String s) -> !com.jungwoo.project.memo.plan.selection.PlanSelectionFixture.isSelection(s)), anyInt());
+        assertThat(systemPrompt.getValue())
+                .contains("항목 개수는 네가 정한다")
+                .contains("항목 하나는 과목 하나다")
+                .contains("\"planningTrace\"")
+                .contains("plannedMinutes");
+    }
+
+    @Test
     void prompt_saysTheCapIsAMaximum_notATarget() {
         givenAiResponse(null, null);
 
@@ -406,7 +420,8 @@ class PlanDraftServiceTest {
         ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
         verify(aiConsultationClient).streamTurn(org.mockito.ArgumentMatchers.argThat((String s) -> !com.jungwoo.project.memo.plan.selection.PlanSelectionFixture.isSelection(s)), userPrompt.capture(), anyInt());
         assertThat(userPrompt.getValue())
-                .contains("항목은 최대 30개다(넘으면 안 되는 최대치)")
+                // (2026-11-29) 항목 개수 상한을 알리지 않는다 — 개수는 계획 AI가 정한다.
+                .doesNotContain("항목은 최대")
                 // (2026-11-28) "적게 제안하라"는 걷어냈다 — 상한은 상한이지 줄이라는 지시가 아니다.
                 .doesNotContain("억지로 채우지 말고")
                 .doesNotContain("학습 항목에 없는 것을 지어내지 마라");
@@ -506,7 +521,7 @@ class PlanDraftServiceTest {
         service.createDraft(USER_ID, request(null));
 
         // 기간과 무관하게 30개. 개수는 주 제약이 아니라 폭주 방지선이다.
-        verify(aiProposalService).createFromItems(anyLong(), any(), any(), any(), any(), any(), any(), eq(30), any());
+        verify(aiProposalService).createFromItems(anyLong(), any(), any(), any(), any(), any(), any(), eq(PeriodPlanDraftGenerator.MAX_ITEMS), any()); // (2026-11-29) 상한 30 → 500(폭주 방지선)
     }
 
     @Test
@@ -517,7 +532,7 @@ class PlanDraftServiceTest {
         service.createDraft(USER_ID, PlanDraftRequest.builder()
                 .startDate(START).endDate(START.plusDays(29)).build());
 
-        verify(aiProposalService).createFromItems(anyLong(), any(), any(), any(), any(), any(), any(), eq(30), any());
+        verify(aiProposalService).createFromItems(anyLong(), any(), any(), any(), any(), any(), any(), eq(PeriodPlanDraftGenerator.MAX_ITEMS), any()); // (2026-11-29) 상한 30 → 500(폭주 방지선)
     }
 
     @Test
@@ -710,7 +725,7 @@ class PlanDraftServiceTest {
         PeriodPlanDraftGenerator.Generated generated = service.generate(USER_ID, request("집중으로"));
         service.persist(USER_ID, generated, 42L, 4201L);
 
-        verify(aiProposalService).createFromItems(eq(USER_ID), eq(42L), eq(4201L), any(), any(), eq(START), any(), eq(30), any());
+        verify(aiProposalService).createFromItems(eq(USER_ID), eq(42L), eq(4201L), any(), any(), eq(START), any(), eq(PeriodPlanDraftGenerator.MAX_ITEMS), any()); // (2026-11-29) 상한 30 → 500(폭주 방지선)
         verify(aiProposalMapper).updatePlanMetadata(eq(77L), eq(USER_ID), eq(START), eq(END),
                 eq(PlanIntensity.NORMAL), eq(BASELINE), any(), any());
         // generate는 DB에 쓰지 않는다 — 저장은 persist 한 곳뿐이다.

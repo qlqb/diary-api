@@ -272,7 +272,7 @@ class ConsultPhotoFlowDbTest {
         assertThat(plan).contains("교재 사진(글자 읽기 결과)").contains("막힌·도움받아 해결한 단원의 사진")
                 .contains(LATE_PROBLEM).contains("교재 사진\" 원문이 있으면");
         assertThat(scalar("SELECT user_prompt FROM plan_generation_traces WHERE trace_id > " + traceWatermark
-                + " AND user_id = " + userId + " AND call_kind LIKE 'PLAN%' ORDER BY trace_id DESC LIMIT 1"))
+                + " AND user_id = " + userId + " AND call_kind LIKE 'PLAN%' AND call_kind NOT LIKE '%_RESPONSE' ORDER BY trace_id DESC LIMIT 1"))
                 .isIn(null, "(상담 사진 본문이 든 입력 — 전문을 저장하지 않는다. 구간·자료 id만 남긴다)");
         assertThat(planDraftService.loadDraft(userId, draft.getProposalId()).getFreshness().state()).isEqualTo("CURRENT");
         // 사진의 단원을 고치면 그 사진을 읽은 초안은 오래됨이다.
