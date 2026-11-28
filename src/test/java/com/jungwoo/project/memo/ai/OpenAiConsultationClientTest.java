@@ -198,6 +198,8 @@ class OpenAiConsultationClientTest {
         assertThat(prompt).contains("범위·깊이·시간은 서로 다른 조건이다");
         assertThat(prompt).contains("TIME_BUDGET");
         assertThat(prompt).contains("\"조금만·핵심만·가볍게\" → LIGHT");
+        // (2026-11-28) 강도라는 말이 없어도 많이 하고 싶다는 뜻이면 집중으로 읽는다.
+        assertThat(prompt).contains("많이 하고 싶다는 뜻이면 FOCUSED다").contains("생산성을");
         assertThat(prompt).contains("같은 확인을 두 번 하지 않는다");
         assertThat(prompt).contains("\"consult\": {");
         assertThat(prompt).contains("기간 계획과 기존 항목 조정을 한 번에 섞지 않는다");

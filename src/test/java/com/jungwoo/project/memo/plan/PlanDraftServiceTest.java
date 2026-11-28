@@ -355,6 +355,27 @@ class PlanDraftServiceTest {
                 .contains("이 예산 안에서 지금 가장 중요한 것부터 담아라");
     }
 
+    /*
+     * (2026-11-28) 강도마다 예산을 얼마나 채울지 말한다. 예전에는 "예산은 상한"만 말해서 집중 강도에서도 하루 2~3시간에
+     * 멈췄다. 항목 길이를 늘려 채우지 않는다는 원칙은 그대로다.
+     */
+    @Test
+    void prompt_tellsHowMuchOfTheBudgetToFill_perIntensity() {
+        givenAiResponse(null, null);
+        when(planVersionService.resolveIntensity(anyLong(), any())).thenReturn(PlanIntensity.FOCUSED);
+
+        service.createDraft(USER_ID, request(null));
+
+        ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
+        verify(aiConsultationClient).streamTurn(org.mockito.ArgumentMatchers.argThat((String s) -> !com.jungwoo.project.memo.plan.selection.PlanSelectionFixture.isSelection(s)), userPrompt.capture(), anyInt());
+        assertThat(userPrompt.getValue())
+                .contains("강도는 집중이다: 예산의 대부분(80% 이상)을 실제 학습 항목으로 채운다")
+                .contains("목표를 채우려고 항목 시간을 늘리지 마라");
+        assertThat(PeriodPlanDraftGenerator.intensityFillRule(PlanIntensity.NORMAL)).contains("절반 이상");
+        assertThat(PeriodPlanDraftGenerator.intensityFillRule(PlanIntensity.LIGHT)).contains("핵심만");
+        assertThat(PeriodPlanDraftGenerator.intensityFillRule(null)).isEqualTo(PeriodPlanDraftGenerator.intensityFillRule(PlanIntensity.DEFAULT));
+    }
+
     @Test
     void budgetWithinTheCap_reportsNoCapping() {
         givenAiResponse(null, null);
