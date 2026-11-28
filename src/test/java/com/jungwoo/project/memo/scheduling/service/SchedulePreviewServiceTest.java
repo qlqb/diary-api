@@ -126,8 +126,12 @@ class SchedulePreviewServiceTest {
                 .build();
     }
 
+    /*
+     * (2026-11-29) 예전에는 걸린 AI 시각을 배치기가 다른 자리로 옮겼다. 이제 옮기지 않고 이유를 붙여 못 넣은 항목으로 둔다 —
+     * 모델이 정한 "언제"를 서버가 몰래 바꾸지 않고, 사용자가 고른다.
+     */
     @Test
-    void AI가_정한_시각은_검사를_통과하면_그대로_쓰고_걸리면_배치기가_옮긴다() {
+    void AI가_정한_시각은_검사를_통과하면_그대로_쓰고_겹치면_옮기지_않고_못_넣은_항목으로_둔다() {
         when(aiProposalMapper.findByIdAndUserIdForUpdate(PROPOSAL_ID, USER_ID)).thenReturn(proposal());
         // 화 19:00~20:00 약속. AI가 그 시각에 놓은 항목은 걸리고, 수 20:00 항목은 통과한다.
         when(commitmentService.findOverlapping(any(), any(), any()))
@@ -149,18 +153,37 @@ class SchedulePreviewServiceTest {
         assertThat(byId.get(1L).getScheduledStartAt()).isEqualTo(java.time.LocalDateTime.of(2026, 8, 12, 20, 0));
         assertThat(byId.get(1L).getScheduledEndAt()).isEqualTo(java.time.LocalDateTime.of(2026, 8, 12, 20, 50));
         assertThat(byId.get(1L).getReason()).isEqualTo("수업 끝난 날 저녁");
-        // 걸린 항목은 버리지 않고 배치기가 다른 자리에 놓는다
-        assertThat(byId.get(2L)).isNotNull();
-        assertThat(byId.get(2L).getScheduledStartAt()).isNotEqualTo(java.time.LocalDateTime.of(2026, 8, 11, 19, 15));
-        assertThat(byId.get(3L)).isNotNull();
-        assertThat(byId.get(3L).getScheduledStartAt()).isNotEqualTo(java.time.LocalDateTime.of(2026, 8, 12, 20, 10));
+        // 약속과 겹친 항목, 이미 놓인 항목과 겹친 항목은 옮기지 않고 못 넣은 항목으로 남는다
+        assertThat(byId).containsOnlyKeys(1L);
+        assertThat(response.getUnplacedItems()).extracting(UnplacedItemDto::getProposalItemId).containsExactly(2L, 3L);
+        assertThat(response.getUnplacedItems()).allSatisfy(u -> assertThat(u.getReason()).contains("다른 일정과 겹침"));
+        assertThat(response.getUnplacedItems().get(0).getReason()).contains("8/11 19:15");
+    }
+
+    /*
+     * (2026-11-29) 대화 2182: 22시쯤 "1시까지" 공부하겠다고 했는데, 자정을 넘긴 AI 시각이 계획 끝날(오늘) 뒤라 "미리보기 범위 밖",
+     * 빈 시간 창(09:00~24:00) 밖이라 "빈 시간 밖"으로 걸려 배치기가 옮겼다. 이제 창·계획 끝날은 보지 않는다.
+     */
+    @Test
+    void 자정을_넘긴_AI_시각은_빈_시간_창_밖이고_계획_끝날_뒤여도_그대로_쓴다() {
+        AiProposal plan = proposal();
+        plan.setPlanStartDate(TODAY);
+        plan.setPlanEndDate(TODAY);
+        when(aiProposalMapper.findByIdAndUserIdForUpdate(PROPOSAL_ID, USER_ID)).thenReturn(plan);
+        when(aiProposalItemMapper.findByProposalIdAndUserId(PROPOSAL_ID, USER_ID)).thenReturn(List.of(
+                suggestedItem(1L, "자정 넘어 마무리", 40, "2026-08-11T00:20:00", "1시까지 하겠다고 함")));
+        when(executionItemMapper.findTimeFixedByUserIdAndDateRange(any(), any(), any())).thenReturn(List.of());
+
+        SchedulePreviewResponse response = service.computePreview(USER_ID, PROPOSAL_ID, SchedulePreviewRequest.builder().build());
+
+        assertThat(response.getHorizonEnd()).isEqualTo(TODAY);
+        assertThat(response.getAvailabilityWindows()).noneSatisfy(w ->
+                assertThat(w.getEndAt()).isAfter(java.time.LocalDateTime.of(2026, 8, 11, 0, 20)));
         assertThat(response.getUnplacedItems()).isEmpty();
-        // 놓인 것끼리 겹치지 않는다
-        var sorted = response.getPlacedItems().stream()
-                .sorted(java.util.Comparator.comparing(com.jungwoo.project.memo.scheduling.dto.PlacedItemDto::getScheduledStartAt)).toList();
-        for (int i = 1; i < sorted.size(); i++) {
-            assertThat(sorted.get(i).getScheduledStartAt()).isAfterOrEqualTo(sorted.get(i - 1).getScheduledEndAt());
-        }
+        assertThat(response.getPlacedItems()).singleElement().satisfies(p -> {
+            assertThat(p.getScheduledStartAt()).isEqualTo(java.time.LocalDateTime.of(2026, 8, 11, 0, 20));
+            assertThat(p.getScheduledEndAt()).isEqualTo(java.time.LocalDateTime.of(2026, 8, 11, 1, 0));
+        });
     }
 
     @Test
@@ -180,35 +203,31 @@ class SchedulePreviewServiceTest {
                 .satisfies(p -> assertThat(p.getScheduledStartAt()).isEqualTo(java.time.LocalDateTime.of(2026, 8, 18, 10, 0)));
     }
 
+    /*
+     * (2026-11-29) 예전에는 "미리보기 범위 밖"·"빈 시간 밖"도 검사했다. 이제 길이·지금·31일 상한·겹침·확정된 마감만 본다.
+     */
     @Test
-    void AI_시각_검사는_지금_범위_빈시간_겹침_마감만_본다() {
+    void AI_시각_검사는_길이_지금_31일_겹침_마감만_본다() {
         var now = java.time.LocalDateTime.of(2026, 8, 10, 18, 23);
-        var win = List.of(new com.jungwoo.project.memo.scheduling.domain.AvailabilityWindow(
-                java.time.LocalDateTime.of(2026, 8, 10, 18, 23), java.time.LocalDateTime.of(2026, 8, 11, 0, 0),
-                null, null, null));
         List<BusyWindow> busy = List.of(new BusyWindow(java.time.LocalDateTime.of(2026, 8, 10, 21, 0),
                 java.time.LocalDateTime.of(2026, 8, 10, 22, 0), "약속"));
         java.util.function.BiFunction<Integer, Integer, String> check = (h, m) -> SchedulePreviewService.suggestedSlotProblem(
                 java.time.LocalDateTime.of(2026, 8, 10, h, m), java.time.LocalDateTime.of(2026, 8, 10, h, m).plusMinutes(45),
-                now, TODAY, TODAY, win, busy, null, null);
+                now, TODAY, busy, null);
 
         assertThat(check.apply(19, 0)).isNull();
         assertThat(check.apply(18, 30)).isEqualTo("지금과 너무 가깝거나 지남");
         assertThat(check.apply(20, 30)).isEqualTo("다른 일정과 겹침");
-        assertThat(check.apply(23, 30)).isEqualTo("빈 시간 밖");
+        assertThat(check.apply(23, 30)).isNull(); // 자정을 넘겨도(빈 시간 창 밖) 막지 않는다
         assertThat(SchedulePreviewService.suggestedSlotProblem(java.time.LocalDateTime.of(2026, 8, 12, 19, 0),
-                java.time.LocalDateTime.of(2026, 8, 12, 19, 45), now, TODAY, TODAY, win, busy, null, null))
-                .isEqualTo("미리보기 범위 밖");
+                java.time.LocalDateTime.of(2026, 8, 12, 19, 45), now, TODAY, busy, null)).isNull();
+        assertThat(SchedulePreviewService.suggestedSlotProblem(java.time.LocalDateTime.of(2026, 9, 10, 19, 0),
+                java.time.LocalDateTime.of(2026, 9, 10, 19, 45), now, TODAY, busy, null)).isEqualTo("31일 범위 밖");
         assertThat(SchedulePreviewService.suggestedSlotProblem(java.time.LocalDateTime.of(2026, 8, 10, 19, 0),
-                java.time.LocalDateTime.of(2026, 8, 10, 19, 45), now, TODAY, TODAY, win, busy, null,
+                java.time.LocalDateTime.of(2026, 8, 10, 19, 45), now, TODAY, busy,
                 java.time.LocalDateTime.of(2026, 8, 10, 19, 30))).isEqualTo("마감 뒤");
-
-        // (2026-11-28) 빈 시간이 전부 기본 추정이면 그 밖이어도 막지 않는다 — "1시까지"의 자정 넘은 항목(대화 2182).
-        var guessed = List.of(new com.jungwoo.project.memo.scheduling.domain.AvailabilityWindow(
-                java.time.LocalDateTime.of(2026, 8, 10, 18, 23), java.time.LocalDateTime.of(2026, 8, 11, 0, 0),
-                com.jungwoo.project.memo.scheduling.domain.AvailabilitySource.DEFAULT_INFERENCE, null, null));
-        assertThat(SchedulePreviewService.suggestedSlotProblem(java.time.LocalDateTime.of(2026, 8, 10, 23, 30),
-                java.time.LocalDateTime.of(2026, 8, 11, 0, 15), now, TODAY, TODAY, guessed, busy, null, null)).isNull();
+        assertThat(SchedulePreviewService.suggestedSlotProblem(java.time.LocalDateTime.of(2026, 8, 10, 19, 0),
+                java.time.LocalDateTime.of(2026, 8, 10, 19, 0), now, TODAY, busy, null)).isEqualTo("시간 길이가 없음");
     }
 
     @Test
@@ -287,66 +306,9 @@ class SchedulePreviewServiceTest {
         assertThat(placedIds).contains(1L, 2L);
     }
 
-    @Test
-    void 말한_시간_범위가_차면_계획_기간_밖_다음_날에_놓지_않고_못_넣은_항목으로_남긴다() throws Exception {
-        // S6 실모델(2026-10-26): 14~20시가 이미 찬 날 계획에서 남은 항목이 다음 날 09:00(기본 시간대)에 놓였다.
-        com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition = new com.jungwoo.project.memo.ai.brief.StudyTimeCondition(
-                com.jungwoo.project.memo.ai.brief.StudyTimeCondition.ADOPTED,
-                List.of(new com.jungwoo.project.memo.ai.brief.StudyTimeCondition.Range(TODAY, java.time.LocalTime.of(14, 0),
-                        java.time.LocalTime.of(15, 0), false, null)),
-                List.of(), null, null, "FILL", List.of(), List.of(), List.of());
-        String json = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
-                .writeValueAsString(java.util.Map.of("scopeReport", java.util.Map.of("timeCondition", condition)));
-        AiProposal plan = proposal();
-        plan.setPlanStartDate(TODAY);
-        plan.setPlanEndDate(TODAY);
-        plan.setPlanRequestJson(json);
-        when(aiProposalMapper.findByIdAndUserIdForUpdate(PROPOSAL_ID, USER_ID)).thenReturn(plan);
-        when(aiProposalItemMapper.findByProposalIdAndUserId(PROPOSAL_ID, USER_ID)).thenReturn(List.of(
-                proposalItem(1L, "A", 60, "MUST", null), proposalItem(2L, "B", 60, "SHOULD", null)));
-        when(executionItemMapper.findTimeFixedByUserIdAndDateRange(any(), any(), any())).thenReturn(List.of());
+    // (2026-11-29) 초안에 고정한 말한 시간 조건(14~15시)으로 빈 시간을 다시 계산하던 검사는, 미리보기가 시간 조건을 보지 않게 되어 지웠다.
 
-        SchedulePreviewResponse response = service.computePreview(USER_ID, PROPOSAL_ID, SchedulePreviewRequest.builder().build());
-
-        assertThat(response.getHorizonEnd()).isEqualTo(TODAY);
-        assertThat(response.getPlacedItems()).allSatisfy(p -> {
-            assertThat(p.getScheduledStartAt()).isAfterOrEqualTo(TODAY.atTime(14, 0));
-            assertThat(p.getScheduledEndAt()).isBeforeOrEqualTo(TODAY.atTime(15, 0));
-        });
-        assertThat(response.getUnplacedItems()).isNotEmpty();
-    }
-
-    @Test
-    void 말한_범위가_자정을_넘으면_새벽까지_놓는다() throws Exception {
-        // "오늘 밤 10시부터 새벽 2시까지" — 오늘 하루 계획이어도 범위 끝(다음 날 02:00)까지가 이 계획의 시간이다.
-        com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition = new com.jungwoo.project.memo.ai.brief.StudyTimeCondition(
-                com.jungwoo.project.memo.ai.brief.StudyTimeCondition.ADOPTED,
-                List.of(new com.jungwoo.project.memo.ai.brief.StudyTimeCondition.Range(TODAY, java.time.LocalTime.of(22, 0),
-                        java.time.LocalTime.of(2, 0), true, null)),
-                List.of(), null, null, "FILL", List.of(), List.of(), List.of());
-        String json = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
-                .writeValueAsString(java.util.Map.of("scopeReport", java.util.Map.of("timeCondition", condition)));
-        AiProposal plan = proposal();
-        plan.setPlanStartDate(TODAY);
-        plan.setPlanEndDate(TODAY);
-        plan.setPlanRequestJson(json);
-        when(aiProposalMapper.findByIdAndUserIdForUpdate(PROPOSAL_ID, USER_ID)).thenReturn(plan);
-        when(aiProposalItemMapper.findByProposalIdAndUserId(PROPOSAL_ID, USER_ID)).thenReturn(List.of(
-                proposalItem(1L, "A", 60, "MUST", null), proposalItem(2L, "B", 60, "SHOULD", null),
-                proposalItem(3L, "C", 60, "SHOULD", null)));
-        when(executionItemMapper.findTimeFixedByUserIdAndDateRange(any(), any(), any())).thenReturn(List.of());
-
-        SchedulePreviewResponse response = service.computePreview(USER_ID, PROPOSAL_ID, SchedulePreviewRequest.builder().build());
-
-        // 3시간이 22:00~02:00(4시간) 안에 다 들어간다 — 적어도 하나는 자정 뒤다.
-        assertThat(response.getUnplacedItems()).isEmpty();
-        assertThat(response.getPlacedItems()).hasSize(3).allSatisfy(p -> {
-            assertThat(p.getScheduledStartAt()).isAfterOrEqualTo(TODAY.atTime(22, 0));
-            assertThat(p.getScheduledEndAt()).isBeforeOrEqualTo(TODAY.plusDays(1).atTime(2, 0));
-        });
-        assertThat(response.getPlacedItems()).anySatisfy(p ->
-                assertThat(p.getScheduledStartAt()).isAfterOrEqualTo(TODAY.plusDays(1).atStartOfDay()));
-    }
+    // (2026-11-29) 말한 범위(22~02시)로 배치기 후보를 새벽까지 늘리던 검사는 지웠다 — 자정 넘은 시각은 이제 계획 AI가 정하고 그대로 쓴다(위 테스트).
 
     @Test
     void 말한_시간_범위가_없어도_계획_기간_밖_다음_날에_놓지_않는다() {

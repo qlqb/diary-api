@@ -120,7 +120,12 @@ public final class PlanResultNormalizer {
                 continue;
             }
 
-            LocalDate scheduled = parseDateInRange(raw.scheduledDate(), start, end);
+            /*
+             * (2026-11-29) 시각까지 정한 항목은 기간 마지막 날 밤에서 자정을 넘겨 이어질 수 있다("지금부터 1시까지"의 00:20) — 그 날짜는
+             * 기간 다음 날이라도 받는다. 예전에는 기간 밖 날짜라 버려져 시각 없이 배치기로 넘어갔다.
+             */
+            boolean timed = raw.startTime() != null && !raw.startTime().isBlank();
+            LocalDate scheduled = parseDateInRange(raw.scheduledDate(), start, timed ? end.plusDays(1) : end);
             /*
              * description에는 "행동 · 완료: 기준"을 그대로 둔다 — 확정 뒤 execution_items·스냅샷에 남는 것은 description
              * 뿐이라 완료 기준이 거기서 사라지면 안 된다. doneCriteria는 화면이 따로 보여 주는 복사본이다.
@@ -166,7 +171,8 @@ public final class PlanResultNormalizer {
                     dateOnly ? PlacementType.DATE_ONLY : PlacementType.UNSCHEDULED,
                     null, null,
                     scheduled != null ? scheduled : start,
-                    deadline.date != null ? deadline.date : (dateOnly ? scheduled : end),
+                    deadline.date != null ? deadline.date
+                            : (dateOnly || (scheduled != null && scheduled.isAfter(end)) ? scheduled : end),
                     null, null,
                     resolveItemCourseId(raw.courseId(), allowedCourseIds, soleCourseId),
                     deadline.at, topicId, parseAction(raw.actionType()), doneCriteria,

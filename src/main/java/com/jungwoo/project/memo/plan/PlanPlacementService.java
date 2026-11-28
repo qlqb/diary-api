@@ -65,7 +65,6 @@ public class PlanPlacementService {
     private final SchedulingSolverService solverService;
     private final ExecutionItemMapper executionItemMapper;
     private final ExecutionItemService executionItemService;
-    private final PlanStudyTimeResolver studyTimeResolver;
     private final Clock clock;
 
     @Value("${scheduling.availability.slot-granularity-minutes:15}")
@@ -116,14 +115,11 @@ public class PlanPlacementService {
         // 가용시간은 기존 서비스를 그대로 쓴다. 기존 TIME_FIXED 조각을 busy로 차감하는 것도
         // 그 안에서 이미 한다 — 여기서 다시 조회하지 않는다.
         /*
-         * 말한 시간 조건은 초안에 고정한 값을 쓴다(PlanStudyTimeResolver). 범위가 있으면 그날 기본 창 대신 그 범위에서, 식사 같은 제외
-         * 구간을 빼고 시각을 정한다 — 초안 예산과 같은 계산이다(PeriodPlanDraftGenerator가 같은 Scenario.withStudy로 남는 시간을 셌다).
-         * 확정 뒤라 변경 묶음은 이미 적용됐으므로 원본 상태로 계산한다. 범위가 자정을 넘으면 그 끝까지 본다.
+         * 확정 뒤라 변경 묶음은 이미 적용됐으므로 원본 상태로 계산한다.
+         * (2026-11-29) 예전에는 초안에 고정한 말한 시간 조건(PlanStudyTimeResolver·StudyTimeBudget.windowsFor)으로 그날 기본 창을
+         * 바꾸고 제외 구간을 뺐다. 이제 시간 조건은 서버가 해석하지 않는다 — 시각이 없는 항목은 기본 창 안에서 배치기가 정한다.
          */
-        com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition = studyTimeResolver.resolveCondition(userId, plan);
-        com.jungwoo.project.memo.scheduling.scenario.Scenario.StudyWindows study =
-                StudyTimeBudget.windowsFor(condition, windowStart, windowEnd);
-        AvailabilityEstimateResult availability = com.jungwoo.project.memo.scheduling.service.AvailabilityEstimateService.estimateFor(availabilityEstimateService, userId, windowStart, windowEnd, List.of(), List.of(), com.jungwoo.project.memo.scheduling.scenario.Scenario.ORIGINAL.withStudy(study));
+        AvailabilityEstimateResult availability = com.jungwoo.project.memo.scheduling.service.AvailabilityEstimateService.estimateFor(availabilityEstimateService, userId, windowStart, windowEnd, List.of(), List.of(), com.jungwoo.project.memo.scheduling.scenario.Scenario.ORIGINAL);
         List<AvailabilityWindow> windows = splitAtMidnight(availability.windows());
         LocalDateTime placementEnd = windowEnd.plusDays(1).atStartOfDay();
         for (AvailabilityWindow w : windows) {
@@ -250,20 +246,6 @@ public class PlanPlacementService {
                 LocalDateTime to = w.endAt().isBefore(midnight) ? w.endAt() : midnight;
                 out.add(new AvailabilityWindow(from, to, w.source(), w.confidence(), w.reason()));
                 from = to;
-            }
-        }
-        return out;
-    }
-
-    /** 남는 시간을 날마다 사용자가 말한 시간대(from~until)로 자른다. */
-    static List<AvailabilityWindow> withinStudyTime(List<AvailabilityWindow> windows, PlanBriefService.TimeBudget said) {
-        List<AvailabilityWindow> out = new ArrayList<>();
-        for (AvailabilityWindow w : windows) {
-            LocalDate day = w.startAt().toLocalDate();
-            LocalDateTime from = said.windowStartOn(day).isAfter(w.startAt()) ? said.windowStartOn(day) : w.startAt();
-            LocalDateTime to = said.windowEndOn(day).isBefore(w.endAt()) ? said.windowEndOn(day) : w.endAt();
-            if (from.isBefore(to)) {
-                out.add(new AvailabilityWindow(from, to, w.source(), w.confidence(), w.reason()));
             }
         }
         return out;

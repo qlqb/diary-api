@@ -135,19 +135,16 @@ public class SchedulePreviewService {
                 ? request.getAvailabilityOverrides() : List.of();
 
         /*
-         * 계획 초안이면 초안에 고정한 말한 시간 조건(범위·제외)으로 계산한다 — 생성 예산·배치·확정과 같은 계산이다. 범위가 없거나
-         * 일반 제안이면 기존 그대로다. 범위가 자정을 넘으면 그 끝까지 후보를 만든다(자정에서 나눠 하루 안의 항목이 되게).
+         * (2026-11-29) 예전에는 초안에 고정한 말한 시간 조건(범위·제외)으로 빈 시간을 다시 계산했다(StudyTimeBudget.windowsFor).
+         * 이제 시간 조건은 서버가 해석하지 않는다 — 빈 시간은 시각이 없는 항목의 배치기 후보·못 넣은 항목 힌트에만 쓴다.
          */
-        com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition =
-                com.jungwoo.project.memo.plan.PlanStudyTimeResolver.conditionOf(proposal.getPlanRequestJson());
         // 계획 초안은 계획 기간 밖으로 넘겨 놓지 않는다 — 기간 안이 차면 다음 날에 조용히 놓는 대신 "못 넣은 항목"으로 남겨
         // 사용자가 고르게 한다. 말한 시간 범위가 없어도("하루 180분"처럼 분량만) 같다(2026-11-18: 오늘 하루 계획의 5개 중
         // 2개가 7일 기본 범위 때문에 다음 날 15:00·16:00에 놓였다).
         if (proposal.getPlanEndDate() != null && horizonEnd.isAfter(proposal.getPlanEndDate())) {
             horizonEnd = proposal.getPlanEndDate().isBefore(horizonStart) ? horizonStart : proposal.getPlanEndDate();
         }
-        com.jungwoo.project.memo.scheduling.scenario.Scenario scenario = previewScenario(userId, proposal)
-                .withStudy(com.jungwoo.project.memo.plan.StudyTimeBudget.windowsFor(condition, horizonStart, horizonEnd));
+        com.jungwoo.project.memo.scheduling.scenario.Scenario scenario = previewScenario(userId, proposal);
         AvailabilityEstimateResult raw = com.jungwoo.project.memo.scheduling.service.AvailabilityEstimateService.estimateFor(availabilityEstimateService, userId, horizonStart, horizonEnd, aiUnavailable, overrides, scenario);
         AvailabilityEstimateResult availability = new AvailabilityEstimateResult(
                 com.jungwoo.project.memo.plan.PlanPlacementService.splitAtMidnight(raw.windows()), raw.busyWindows());
@@ -209,14 +206,20 @@ public class SchedulePreviewService {
             LocalDateTime effectiveDeadline = deadlineDate != null ? deadlineDate.plusDays(1).atStartOfDay() : null;
 
             /*
-             * (2026-11-28) 계획 AI가 정한 시각. 검사를 통과하면 그 시각을 그대로 쓰고 배치기에 넘기지 않는다 — "무엇을 언제"의
-             * 판단(수업 직후·마감 전날·주말 오전)은 모델이 하고, 서버는 지켜야 할 것만 지킨다. 걸리면 아래 배치기가 옮긴다.
+             * 계획 AI가 정한 시각. 검사를 통과하면 그 시각을 그대로 쓰고 배치기에 넘기지 않는다 — "무엇을 언제"의
+             * 판단(수업 직후·마감 전날·주말 오전·자정 넘어 1시까지)은 모델이 하고, 서버는 겹침만 본다.
+             * (2026-11-29) 예전에는 걸리면 아래 배치기가 다른 시각으로 옮겼고, 빈 시간 창 밖·미리보기 범위 밖도 걸림이었다.
+             * 이제 창·범위는 보지 않고, 걸리면 옮기지 않고 이유를 붙여 "못 넣은 항목"으로 둔다 — 사용자가 고른다.
              */
-            if (payload.suggestedStartAt() != null && duration != null && duration > 0) {
+            if (payload.suggestedStartAt() != null) {
                 LocalDateTime suggestedStart = payload.suggestedStartAt();
-                LocalDateTime suggestedEnd = suggestedStart.plusMinutes(duration);
-                String rejected = suggestedSlotProblem(suggestedStart, suggestedEnd, now, horizonStart, horizonEnd,
-                        availability.windows(), busyWindows, effectiveDeadline, payload.deadlineAt());
+                LocalDateTime suggestedEnd = duration == null ? suggestedStart : suggestedStart.plusMinutes(duration);
+                // 확정된 마감(마감 시각, 사용자가 고친 마감 날짜, 수업·과제 마감 날짜)만 지킨다 — 계획 끝날로 채운 마감 날짜는 보지 않는다.
+                LocalDateTime hardDeadline = payload.deadlineAt() != null ? payload.deadlineAt()
+                        : deadlineDate != null && ((override != null && override.getDeadlineDate() != null)
+                        || payload.deadlineSource() != null) ? deadlineDate.plusDays(1).atStartOfDay() : null;
+                String rejected = suggestedSlotProblem(suggestedStart, suggestedEnd, now, horizonStart, busyWindows,
+                        hardDeadline);
                 if (rejected == null) {
                     placed.add(PlacedItemDto.builder()
                             .proposalItemId(item.getProposalItemId())
@@ -230,8 +233,11 @@ public class SchedulePreviewService {
                     busyWindows.add(new BusyWindow(suggestedStart, suggestedEnd, title));
                     continue;
                 }
-                log.info("배치 미리보기: AI가 정한 시각을 쓰지 못해 배치기로 넘긴다. proposalItemId={}, 시각={}, 이유={}",
+                log.info("배치 미리보기: AI가 정한 시각을 쓰지 못해 못 넣은 항목으로 둔다. proposalItemId={}, 시각={}, 이유={}",
                         item.getProposalItemId(), suggestedStart, rejected);
+                unplaced.add(UnplacedItemDto.builder().proposalItemId(item.getProposalItemId()).title(title)
+                        .reason(suggestedUnplacedReason(suggestedStart, rejected)).expectedMinutes(duration).build());
+                continue;
             }
 
             List<TimeSlotOption> candidates = buildCandidates(
@@ -545,39 +551,36 @@ public class SchedulePreviewService {
     static final int MAX_SUGGESTED_HORIZON_DAYS = 31;
 
     /**
-     * 계획 AI가 정한 시각의 문제. 쓸 수 있으면 null, 아니면 로그에 남길 짧은 이유.
+     * 계획 AI가 정한 시각의 문제. 쓸 수 있으면 null, 아니면 짧은 이유.
      *
-     * <p>지키는 것은 다섯 가지뿐이다: 지금보다 충분히 뒤, 미리보기 범위 안, 빈 시간 구간 하나에 통째로 들어감(수업·약속·근무를
-     * 뺀 구간), 이미 놓인 것과 겹치지 않음, 마감 전. 언제가 좋은지의 판단은 여기서 하지 않는다 — 그건 모델의 몫이다.
+     * <p>지키는 것은 겹침과 무결성뿐이다: 길이가 있음(시작 &lt; 끝), 지금보다 충분히 뒤, 이미 놓인 일정·항목과 겹치지 않음,
+     * 확정된 마감 전, 31일 안(모델이 엉뚱한 해를 적는 것을 막는 상한). 언제가 좋은지와 빈 시간 창은 보지 않는다 — 모델의 몫이다.
+     * (2026-11-29) 예전에는 "빈 시간 밖"(사용자가 말했거나 확인된 빈 시간 창 밖)과 "미리보기 범위 밖"(계획 끝날 뒤)도 걸렸다.
      */
-    static String suggestedSlotProblem(LocalDateTime start, LocalDateTime end, LocalDateTime now,
-                                       LocalDate horizonStart, LocalDate horizonEnd,
-                                       List<AvailabilityWindow> windows, List<BusyWindow> busy,
-                                       LocalDateTime deadline, LocalDateTime deadlineAt) {
+    static String suggestedSlotProblem(LocalDateTime start, LocalDateTime end, LocalDateTime now, LocalDate horizonStart,
+                                       List<BusyWindow> busy, LocalDateTime hardDeadline) {
+        if (!start.isBefore(end)) {
+            return "시간 길이가 없음";
+        }
         if (start.isBefore(now.plusMinutes(SUGGESTED_LEAD_MINUTES))) {
             return "지금과 너무 가깝거나 지남";
         }
-        if (start.toLocalDate().isBefore(horizonStart) || start.toLocalDate().isAfter(horizonEnd)) {
-            return "미리보기 범위 밖";
-        }
-        boolean inside = windows.stream().anyMatch(w -> !w.startAt().isAfter(start) && !w.endAt().isBefore(end));
-        /*
-         * (2026-11-28) 빈 시간이 전부 하루 기본 창(근거 없는 추정)이면 그 창은 AI가 고른 시각을 막을 근거가 아니다. 예전에는
-         * 자정에서 끝나는 기본 창 때문에 "1시까지"의 00:20 항목이 다음 날 오전으로 옮겨졌다. 이제 사용자가 말했거나 확인된
-         * 빈 시간이 있을 때만 그 밖을 막는다. 다른 일정과의 겹침·마감은 그대로 본다.
-         */
-        boolean onlyGuessed = windows.stream()
-                .allMatch(w -> w.source() == com.jungwoo.project.memo.scheduling.domain.AvailabilitySource.DEFAULT_INFERENCE);
-        if (!inside && !onlyGuessed) {
-            return "빈 시간 밖";
+        if (start.toLocalDate().isAfter(horizonStart.plusDays(MAX_SUGGESTED_HORIZON_DAYS - 1L))) {
+            return MAX_SUGGESTED_HORIZON_DAYS + "일 범위 밖";
         }
         if (busy.stream().anyMatch(b -> b.overlaps(start, end))) {
             return "다른 일정과 겹침";
         }
-        if ((deadline != null && end.isAfter(deadline)) || (deadlineAt != null && end.isAfter(deadlineAt))) {
+        if (hardDeadline != null && end.isAfter(hardDeadline)) {
             return "마감 뒤";
         }
         return null;
+    }
+
+    /** 못 넣은 항목에 보여 줄 이유 — AI가 정한 시각과 걸린 까닭. */
+    static String suggestedUnplacedReason(LocalDateTime start, String problem) {
+        return String.format("AI가 정한 시각(%d/%d %02d:%02d)이 %s이라 넣지 않았어요", start.getMonthValue(),
+                start.getDayOfMonth(), start.getHour(), start.getMinute(), problem);
     }
 
     private String reasonFor(AvailabilityConfidence confidence) {

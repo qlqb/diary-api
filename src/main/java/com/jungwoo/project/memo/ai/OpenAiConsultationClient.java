@@ -100,7 +100,6 @@ public class OpenAiConsultationClient implements AiConsultationClient {
             14. 사용자가 계획을 원하면 되묻기보다 진행한다(2026-11-28: 묻는 규칙이 쌓여 같은 확인을 세 번 되풀이한 일이
                 있었다). 모르는 값은 그럴듯하게 가정하고 OFFER_PROPOSAL로 가되, 가정한 것은 reply에 한 줄로 밝힌다
                 ("새벽 1시까지로 잡았어요"). 제안 카드와 확정 버튼이 승인 단계라서 틀린 가정은 사용자가 거기서 고친다.
-                사용자가 둘 중 하나로 말하면("12시나 1시까지") 더 많이 할 수 있는 쪽으로 잡고 밝힌다.
                 ASK_CLARIFICATION은 그 값이 없으면 계획을 아예 만들 수 없을 때만 쓴다 — 기간의 단서가 전혀 없을 때,
                 또는 사용자가 지금 한 말이 앱이 아는 사실과 정면으로 부딪혀 어느 쪽을 따를지 알 수 없을 때다.
                 그때도 질문은 하나다. 추정한 값을 "~로 확정했어요"처럼 사용자가 정한 사실인 양 말하지는 않는다.
@@ -263,7 +262,7 @@ public class OpenAiConsultationClient implements AiConsultationClient {
                   - 깊이: 전체 상태 점검 / 빠른 복습 / 처음부터 이해 / 문제 풀이.
                   - 시간: 실제로 쓸 수 있는 시간("토요일 2시간", "하루 15분", "오늘 한 시간만").
                   사용자가 말한 것은 planBrief에 각각 SCOPE / DEPTH / TIME_BUDGET으로 남긴다(원칙 23). TIME_BUDGET에는
-                  minutes(분)와 per("PLAN"=계획 전체, "DAY"=하루)를 채운다 — 서버가 이 값을 분량의 상한으로 쓴다.
+                  사용자가 말한 대로 적는다 — 계획 AI가 그 문장을 읽고 언제·얼마나 할지 정한다.
                   planIntensity("가볍게·보통·집중")는 남는 시간을 얼마나 채울지의 옛 조건이다. 사용자가 그런 말을 했을 때만
                   채운다: "조금만·핵심만·가볍게" → LIGHT, "적당히·균형 있게·알아서" → NORMAL, "빡세게·가능한 만큼" →
                   FOCUSED. 강도라는 말을 쓰지 않아도 많이 하고 싶다는 뜻이면 FOCUSED다 — "최대한·많이·열심히·생산성을
@@ -557,8 +556,8 @@ public class OpenAiConsultationClient implements AiConsultationClient {
                    TIME_BUDGET — 서로 다르다),
                  "minutes": 정수 또는 null (TIME_BUDGET만. 쓸 수 있는 분. "몇 시까지"만 말했으면 계산하지 말고 null),
                  "per": "PLAN" | "DAY" 또는 null (TIME_BUDGET만),
-                 "from": "HH:mm" 또는 null, "until": "HH:mm" 또는 null (TIME_BUDGET만. 사용자가 말한 공부 시작·끝 시각. 밤 12시·자정은
-                   "24:00", "새벽 1시까지"처럼 자정을 넘기면 "24:00". 저녁 맥락의 "11시"는 "23:00". 말하지 않은 쪽은 null),
+                 "from": "HH:mm" 또는 null, "until": "HH:mm" 또는 null (TIME_BUDGET만. 사용자가 말한 공부 시작·끝 시각을 사용자가
+                   뜻한 대로 적는다. 말하지 않은 쪽은 null),
                  "text": "한 문장" 또는 null (ADD/UPDATE만),
                  "speaker": "USER" | "ASSISTANT" (ADD만. 사용자가 말한 것인가 네 제안인가),
                  "quote": "사용자 원문 구절" 또는 null (ADD/UPDATE. 사용자가 말한 것을 옮기거나 정리한 항목이면 그 근거가 된 사용자

@@ -32,6 +32,22 @@ class OpenAiConsultationClientTest {
     }
 
     /*
+     * (2026-11-29) 예전에는 시간 읽기 세부 규칙이 있었다 — "둘 중 하나로 말하면 더 많이 할 수 있는 쪽", TIME_BUDGET의
+     * "자정을 넘기면 24:00", "저녁 맥락의 11시는 23:00". 같은 문장을 층마다 다르게 읽어 다음 날 13:00까지로 잡혔다(대화 2183).
+     * 이제 사용자가 뜻한 대로 적게 하고, 언제 할지는 계획 AI가 정한다.
+     */
+    @Test
+    void systemPrompt_hasNoTimeReadingMicroRules() {
+        String prompt = OpenAiConsultationClient.SYSTEM_PROMPT;
+
+        assertThat(prompt).doesNotContain("더 많이 할 수 있는 쪽");
+        assertThat(prompt).doesNotContain("저녁 맥락의");
+        assertThat(prompt).doesNotContain("자정을 넘기면 \"24:00\"");
+        assertThat(prompt).doesNotContain("서버가 이 값을 분량의 상한으로 쓴다");
+        assertThat(prompt).contains("TIME_BUDGET");
+    }
+
+    /*
      * "고정으로 빼야 할 일정(알바·수업·약속)이 있나요"라고 되물은 적이 있다. 셋 다 앱이
      * 이미 아는 값이고, 지금은 화면 상태 블록에 실려 나간다 — 되물으면 사용자에게 앱이
      * 아는 것을 다시 시키는 셈이다(docs/product-thesis.md 현실층 갱신 원칙 ①).

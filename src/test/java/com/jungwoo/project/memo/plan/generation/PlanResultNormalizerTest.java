@@ -215,6 +215,24 @@ class PlanResultNormalizerTest {
         assertThat(dateOnly.suggestedStartAt()).isNull();
     }
 
+    /*
+     * (2026-11-29) 예전에는 기간 마지막 날 밤에서 자정을 넘긴 시각(다음 날 00:20)이 기간 밖 날짜라 버려졌다(대화 2182의 "1시까지").
+     * 이제 시각까지 정한 항목은 기간 다음 날 날짜도 받는다. 이틀 뒤는 여전히 버린다.
+     */
+    @Test
+    void 시각까지_정한_항목은_기간_다음_날_새벽도_받는다() {
+        PlanDraftAiResult ai = new PlanDraftAiResult("t", null, null, null, null, List.of(
+                timed("자정 넘어 마무리", "2026-09-21", "00:20", "1시까지 하겠다고 함"),
+                timed("이틀 뒤", "2026-09-22", "00:20", "?")), null, null);
+
+        PlanResultNormalizer.Normalized out = PlanResultNormalizer.normalize(ai, START, END, NOW, COURSES, collector.build(),
+                Map.of(), Map.of(), List.of(), List.of());
+
+        assertThat(out.items().get(0).suggestedStartAt()).isEqualTo(LocalDateTime.of(2026, 9, 21, 0, 20));
+        assertThat(out.items().get(0).deadlineDate()).isEqualTo(LocalDate.of(2026, 9, 21));
+        assertThat(out.items().get(1).suggestedStartAt()).isNull();
+    }
+
     @Test
     void 시각_문자열은_HH_mm만_읽는다() {
         LocalDate d = LocalDate.of(2026, 9, 15);

@@ -54,7 +54,7 @@ class PlanScopeInputsTest {
                 List.of(new RequestScope.Part("S2.P1", "2주차", List.of(245L), false, false)));
         PeriodPlanDraftGenerator.PlanInputs inputs = new PeriodPlanDraftGenerator.PlanInputs(List.of(), null,
                 List.of(retrieved(41L, 459L), retrieved(42L, 459L), retrieved(31L, 460L), retrieved(21L, 245L)),
-                new java.util.LinkedHashSet<>(), 2400, List.of(), null, null, 0, List.of(), List.of(), null,
+                new java.util.LinkedHashSet<>(), 2400, List.of(), null, null, 0, List.of(), List.of(),
                 List.of(net, unverified));
 
         // 6주차·7주차의 첫 구간만 남기고, 근거 미확인 범위(2주차)는 보호하지 않는다.
@@ -68,7 +68,7 @@ class PlanScopeInputsTest {
                 List.of(new RequestScope.Part("S2.P1", "6주차 다시", List.of(460L), false, false)));
         PeriodPlanDraftGenerator.PlanInputs inputs = new PeriodPlanDraftGenerator.PlanInputs(List.of(), null,
                 List.of(retrieved(31L, 460L)), new java.util.LinkedHashSet<>(), 2400, List.of(), null, null, 0, List.of(),
-                List.of(), null, List.of(verified, unverified));
+                List.of(), List.of(verified, unverified));
 
         assertThat(PeriodPlanDraftGenerator.scopeAnchors(inputs)).containsExactly(31L);
         assertThat(com.jungwoo.project.memo.plan.scope.ScopeCoverage.partsPerMaterial(List.of(verified, unverified)))

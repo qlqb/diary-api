@@ -62,16 +62,6 @@ public class PlanConfirmScheduleGuard {
      */
     public void ensureNoConflicts(Long userId, LocalDate planStart, LocalDate planEnd,
                                   List<AiProposalApplyRequest.EditedProposalItem> editedItems) {
-        ensureNoConflicts(userId, planStart, planEnd, editedItems, null);
-    }
-
-    /**
-     * @param condition 초안에 고정한 말한 시간 조건. 제외 구간과 겹치면 경고만 남긴다(2026-11-28). 확정할 항목끼리는 겹치면
-     *                  안 된다. 없으면 null
-     */
-    public void ensureNoConflicts(Long userId, LocalDate planStart, LocalDate planEnd,
-                                  List<AiProposalApplyRequest.EditedProposalItem> editedItems,
-                                  com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition) {
         List<AiProposalApplyRequest.EditedProposalItem> timed = new ArrayList<>();
         for (AiProposalApplyRequest.EditedProposalItem edit : editedItems == null ? List.<AiProposalApplyRequest.EditedProposalItem>of() : editedItems) {
             if (edit != null && edit.getPlacementType() == PlacementType.TIME_FIXED
@@ -114,17 +104,19 @@ public class PlanConfirmScheduleGuard {
                 }
             }
         }
-        conflicts.addAll(studyTimeViolations(timed, condition, from, to));
+        conflicts.addAll(itemOverlaps(timed));
         if (!conflicts.isEmpty()) {
             log.warn("계획 확정 거절: 미리보기 이후 일정과 겹치는 항목 {}건. userId={}", conflicts.size(), userId);
             throw new ConflictException(ErrorCode.PLAN_CONFIRM_SCHEDULE_CONFLICT, conflicts);
         }
     }
 
-    /** 확정 항목끼리의 겹침(같은 409 목록에 reason으로 구분해 싣는다). 제외 구간과의 겹침은 경고 로그만 남긴다. */
-    static List<Map<String, Object>> studyTimeViolations(List<AiProposalApplyRequest.EditedProposalItem> timed,
-                                                         com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition,
-                                                         LocalDate from, LocalDate to) {
+    /**
+     * 확정 항목끼리의 겹침(같은 409 목록에 reason으로 구분해 싣는다).
+     * (2026-11-29) 예전에는 초안에 고정한 말한 시간 조건의 제외 구간과 겹치면 경고 로그도 남겼다. 이제 시간 조건은 서버가 해석하지
+     * 않으므로 확정은 기존 일정과의 겹침·항목끼리 겹침만 본다.
+     */
+    static List<Map<String, Object>> itemOverlaps(List<AiProposalApplyRequest.EditedProposalItem> timed) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (int i = 0; i < timed.size(); i++) {
             for (int j = i + 1; j < timed.size(); j++) {
@@ -132,23 +124,6 @@ public class PlanConfirmScheduleGuard {
                 var b = timed.get(j);
                 if (a.getScheduledStartAt().isBefore(b.getScheduledEndAt()) && b.getScheduledStartAt().isBefore(a.getScheduledEndAt())) {
                     out.add(violation(a, "ITEM_OVERLAP", "다른 확정 항목과 겹친다"));
-                }
-            }
-        }
-        var study = StudyTimeBudget.windowsFor(condition, from, to);
-        if (study == null) {
-            return out;
-        }
-        /*
-         * (2026-11-28) 예전에는 확정 항목이 말한 공부 시간 밖이면(OUTSIDE_STUDY_TIME), 말한 제외 시간과 겹치면(IN_EXCLUSION)
-         * 확정을 거절했다. 확정 직전의 시각은 사용자가 직접 옮긴 값일 수 있고, 그 편집이 최신 의사다. 이제 공부 시간 밖은
-         * 보지 않고, 제외 시간과 겹치면 경고 로그만 남긴다. 기존 일정과의 겹침·항목끼리 겹침은 그대로 거절한다(데이터 보호).
-         */
-        for (var edit : timed) {
-            for (var x : study.exclusions()) {
-                if (edit.getScheduledStartAt().isBefore(x.end()) && x.start().isBefore(edit.getScheduledEndAt())) {
-                    log.warn("계획 확정: 항목 {}이(가) 말한 제외 시간({}~{})과 겹친다 — 사용자 편집으로 보고 그대로 둔다",
-                            edit.getProposalItemId(), x.start().toLocalTime(), x.end().toLocalTime());
                 }
             }
         }

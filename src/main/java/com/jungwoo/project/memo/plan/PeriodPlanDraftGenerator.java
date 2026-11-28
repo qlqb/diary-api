@@ -362,7 +362,7 @@ public class PeriodPlanDraftGenerator {
     public record Options(PlanRequestContext previous, Consumer<PlanGenerationProgress.Stage> progress,
                           /** 아직 적용하지 않은 변경을 겹친 계산용 상태. 원본이면 null */
                           com.jungwoo.project.memo.scheduling.scenario.Scenario scenario,
-                          /** 상담에서 이미 확인한 시간 조건(턴 작업 공간에서 저장된 것). 있으면 합의·범위 추출보다 먼저다 */
+                          /** 상담에서 확인한 시간 조건(턴 작업 공간). (2026-11-29) 생성에 쓰지 않는다 — 호출부 호환용으로만 남았다 */
                           com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition,
                           /** scenario를 만든 변경 묶음의 불변 스냅샷. 초안 요청 맥락에 그대로 남는다 */
                           com.jungwoo.project.memo.plan.selection.PlanScenarioSnapshot snapshot) {
@@ -566,37 +566,6 @@ public class PeriodPlanDraftGenerator {
                       boolean selectionReused, Long briefId, Integer briefVersion) {
             this(budget, evidence, adjustments, changesFromPrevious, selectionReused, briefId, briefVersion, Map.of(), null);
         }
-
-        /** 모델을 부르지 않고 멈출 때(남는 시간 0) 말한 시간 조건과 분량만 싣는다 — 화면이 왜 비었는지 말할 수 있게. */
-        static Extras timeOnly(com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition,
-                               com.jungwoo.project.memo.plan.scope.ScopeReport.TimeBudget timeBudget) {
-            com.jungwoo.project.memo.plan.scope.ScopeReport report = condition == null ? null
-                    : com.jungwoo.project.memo.plan.scope.ScopeReport.empty(com.jungwoo.project.memo.plan.scope.ScopeReport.NONE)
-                    .withTime(condition, timeBudget);
-            return new Extras(null, null, List.of(), List.of(), false, null, null, Map.of(), report);
-        }
-    }
-
-    /** 계획 모델에게 주는 말한 시간 안내. 범위·제외·요청량·남는 시간·목표를 따로 적는다(요청량을 줄여 적지 않는다). */
-    static String timeNote(com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition, StudyTimeBudget budget, int days) {
-        StringBuilder sb = new StringBuilder("사용자가 말한 공부 시간: ").append(condition.label()).append(". ");
-        if (budget.requestedMinutes() != null) {
-            sb.append("요청량 ").append(budget.requestedMinutes()).append("분");
-            if (budget.breakReserveMinutes() > 0) {
-                sb.append("(범위를 채우되 휴식 여유 ").append(budget.breakReserveMinutes()).append("분을 남긴 값)");
-            }
-            sb.append(", ");
-        }
-        sb.append("말한 범위의 남는 시간 ").append(budget.capacityMinutes()).append("분, 이번 목표 ").append(budget.targetMinutes())
-                .append("분.");
-        if (!budget.conflicts().isEmpty()) {
-            sb.append(" 범위 안의 등록 일정(그 시간은 비워 둔다): ").append(String.join(", ", budget.conflicts())).append('.');
-        }
-        if (budget.shortfallMinutes() > 0) {
-            sb.append(" 요청량 중 ").append(budget.shortfallMinutes()).append("분은 들어갈 자리가 없다 — 줄인 이유를 전략에 적는다.");
-        }
-        sb.append(" 항목의 예상 시간 합을 목표에 맞춘다(넘지 않게, 크게 모자라지도 않게). 공부 항목은 말한 범위 안에서만 한다.");
-        return sb.toString();
     }
 
     public boolean isConfigured() {
@@ -649,39 +618,16 @@ public class PeriodPlanDraftGenerator {
         opts.stage(PlanGenerationProgress.Stage.COLLECTING);
 
         /*
-         * 학습 예산은 서버가 정한다 — 추정 남는 시간 × 강도 비율. 가용시간은 기존 AvailabilityEstimateService 그대로다.
+         * 추정 남는 시간(하루 기본 창에서 고정 일정을 뺀 값)과 강도 비율 예산은 화면 응답(estimatedAvailableMinutes·targetMinutes)에만 남는다.
+         * (2026-11-29) 예전에는 이 값과 말한 시간 조건(StudyTimeBudget)으로 학습 예산·목표·채우기 비율을 정해 계획 입력에 싣고, 남는
+         * 시간이 0이면 모델을 부르지 않았다. 같은 문장을 여러 층이 다르게 읽어 계획이 엉뚱한 시간을 채웠다(대화 2182·2183). 이제 언제·
+         * 얼마나 할지는 계획 AI가 대화·지금 시각·고정 일정을 보고 정하고, 서버는 겹침만 검사한다(SchedulePreviewService).
          */
         com.jungwoo.project.memo.scheduling.scenario.Scenario scenario = opts.scenarioOrOriginal();
         AvailabilityEstimateResult availability = com.jungwoo.project.memo.scheduling.service.AvailabilityEstimateService.estimateFor(availabilityEstimateService, spec.userId(), spec.start(), spec.end(), List.of(), List.of(), scenario);
         int available = availableMinutes(availability.windows());
-        int target = spec.intensity().targetMinutesFor(available);
+        int target = Math.min(spec.intensity().targetMinutesFor(available), maxPlannableMinutes());
         String confidence = confidenceSummary(availability.windows());
-
-        /*
-         * (2026-10-25) 말한 시간이 있을 수 있으면 기본 창이 0분이라고 여기서 멈추지 않는다 — 조건을 읽기 전에 멈추면 기본 창 밖의 명시
-         * 요청("새벽 1시까지", "7시부터")이 해석되기도 전에 사라진다. 조건을 읽은 뒤에도 0분이면 그 이유를 붙여 멈춘다.
-         */
-        boolean timeMaySpeak = opts.condition() != null || PlanBriefService.mentionsTime(spec.instruction());
-        if (target <= 0 && !timeMaySpeak) {
-            log.info("기간 계획 초안: 추정 가용시간 0 — 모델을 부르지 않는다. userId={}, {}~{}",
-                    spec.userId(), spec.start(), spec.end());
-            return new Generated(spec, target, target, null, false, defaultTitle(spec.start(), spec.end()),
-                    null, List.of(), available, confidence, Math.max(0, available - target), true);
-        }
-
-        int cap = maxPlannableMinutes();
-        boolean cappedByItemLimit = target > cap;
-        if (cappedByItemLimit) {
-            if (days <= SHORT_PLAN_DAYS) {
-                log.error("기간 계획 예산이 항목 상한을 넘음(7일 이하 — 계산 점검 필요): userId={}, days={}, "
-                                + "available={}, intensity={}, target={}, cap={}",
-                        spec.userId(), days, available, spec.intensity(), target, cap);
-            } else {
-                log.info("기간 계획 예산을 항목 상한으로 조정: userId={}, days={}, intensity={}, target={} -> {}",
-                        spec.userId(), days, spec.intensity(), target, cap);
-            }
-            target = cap;
-        }
 
         String generationId = "gen-" + UUID.randomUUID();
         ZonedDateTime nowZoned = ZonedDateTime.now(clock).withZoneSameInstant(ZoneId.of(defaultTimeZoneId));
@@ -711,8 +657,7 @@ public class PeriodPlanDraftGenerator {
 
         // ===== 1-1. 요청 범위(SCOPE) — 자료 선택보다 먼저, 사용자 원문에서 =====
         com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.Result scopeResult =
-                extractScopes(spec, facts, catalogs, budget, traceEntries, generationId,
-                        firstWindowStart(availability.windows(), spec.start()));
+                extractScopes(spec, facts, catalogs, budget, traceEntries, generationId);
         List<com.jungwoo.project.memo.plan.scope.RequestScope> scopes = scopeResult.scopes();
         for (int i = 0; i < courses.size(); i++) {
             Course course = courses.get(i);
@@ -727,71 +672,6 @@ public class PeriodPlanDraftGenerator {
         if (!requested.unscoped().isEmpty()) {
             catalogs.add(materialContextService.buildUnscoped(spec.userId(), requested.unscoped(),
                     requested.materialIds(), requested.sectionIds()));
-        }
-
-        /*
-         * 시간은 범위·깊이와 따로 온다. 사용자가 상담에서 "오늘 한 시간만"처럼 쓸 수 있는 시간을 말했으면(TIME_BUDGET 합의)
-         * 그것이 분량의 상한이다 — 강도 비율로 계산한 예산이 더 커도 사용자의 말이 이긴다. 더 작으면 그대로 둔다.
-         * 이 값은 모델에게도 알리고, 결과가 넘치면 서버가 뒤에서부터 덜어 낸다(초안과 배치까지 유지된다).
-         */
-        Long flowRootForBudget = spec.origin() == null ? null : spec.origin().flowRootProposalId();
-        /*
-         * (2026-10-19) 상담 합의에 쓸 수 있는 시간이 없으면, 자료를 보지 않는 범위 추출이 사용자 원문에서 확인한 시간을 쓴다. 합의의
-         * 시간 항목은 자료를 읽은 턴에서 AI 후보로 떨어지면 쓰이지 못했다(대화 2164: "4시까지"가 예산에 안 들어감). 사용자가 확인한
-         * 합의가 있으면 합의가 먼저다 — 원문에 시간이 있다는 것만으로 나중에 확정한 합의를 덮지 않는다.
-         */
-        List<com.jungwoo.project.memo.ai.brief.PlanBriefItem> briefItems = facts.brief() == null ? List.of()
-                : facts.brief().effectiveFor(spec.start(), spec.end(), flowRootForBudget)
-                .stream().map(PlanBriefService.Applicable::item).toList();
-        /*
-         * (2026-10-25) 시간 조건 선택: 상담에서 확인한 조건 → 사용자가 말했거나 승인한 합의 → 범위 추출이 원문에서 확인한 조건 → 근거가
-         * 붙은 AI 정리. 배치·확정은 이 선택을 다시 하지 않고 초안에 고정한 값을 쓴다.
-         */
-        com.jungwoo.project.memo.ai.brief.StudyTimeCondition condition = opts.condition() != null ? opts.condition()
-                : PlanBriefService.chooseCondition(briefItems, scopeResult.timeCondition());
-        if (condition != null && opts.condition() == null && scopeResult.timeCondition() != null
-                && condition != scopeResult.timeCondition()) {
-            log.info("말한 시간: 사용자가 확인한 상담 합의를 쓴다(범위 추출의 조건은 쓰지 않음). workflowId={}, 추출={}", generationId,
-                    scopeResult.timeCondition().label());
-        }
-        com.jungwoo.project.memo.scheduling.scenario.Scenario.StudyWindows study =
-                StudyTimeBudget.windowsFor(condition, spec.start(), spec.end());
-        if (study != null) {
-            // 말한 범위는 그날 기본 창을 대신한다(기본 창 밖의 명시 요청을 자르지 않는다). 실제 일정은 그대로 뺀다.
-            scenario = scenario.withStudy(study);
-            availability = com.jungwoo.project.memo.scheduling.service.AvailabilityEstimateService.estimateFor(availabilityEstimateService, spec.userId(), spec.start(), spec.end(), List.of(),
-                    List.of(), scenario);
-            available = availableMinutes(availability.windows());
-            confidence = confidenceSummary(availability.windows());
-            target = spec.intensity().targetMinutesFor(available);
-        }
-        StudyTimeBudget studyBudget = condition == null ? null : StudyTimeBudget.compute(condition, study,
-                availability.windows(), availability.busyWindows(), days, spec.intensity());
-        Integer userTimeLimit = null;
-        String timeNote = null;
-        com.jungwoo.project.memo.plan.scope.ScopeReport.TimeBudget timeBudgetView = null;
-        if (studyBudget != null) {
-            timeBudgetView = new com.jungwoo.project.memo.plan.scope.ScopeReport.TimeBudget(studyBudget.requestedMinutes(),
-                    studyBudget.capacityMinutes(), studyBudget.targetMinutes(), studyBudget.breakReserveMinutes(),
-                    studyBudget.shortfallMinutes(), studyBudget.conflicts(), null);
-            if (studyBudget.requestedMinutes() != null || study != null) {
-                /*
-                 * 사용자가 말한 양(또는 말한 범위를 채운 양)이 목표다 — 강도 비율보다 우선한다. 남는 시간보다 크게 잡지 않지만 요청량은 줄여
-                 * 적지 않는다(부족분은 초안 화면이 보인다). 항목 상한보다 크면 상한까지만 만들고 그 사실을 표시한다.
-                 */
-                userTimeLimit = studyBudget.targetMinutes();
-                cappedByItemLimit = userTimeLimit > cap;
-                target = Math.min(userTimeLimit, cap);
-                timeNote = timeNote(condition, studyBudget, days);
-            }
-        }
-        if (target <= 0) {
-            log.info("기간 계획 초안: 말한 시간 조건을 반영해도 남는 시간이 0 — 모델을 부르지 않는다. userId={}, 조건={}, 겹침={}",
-                    spec.userId(), condition == null ? null : condition.label(),
-                    studyBudget == null ? List.of() : studyBudget.conflicts());
-            return new Generated(spec, 0, 0, null, false, defaultTitle(spec.start(), spec.end()),
-                    null, List.of(), available, confidence, 0, true, false, null, null, null, List.of(), null,
-                    Extras.timeOnly(condition, timeBudgetView));
         }
 
         // 교재(사용자 정정 포함)와 계획 목적이 바뀌면 같은 자료라도 다시 고른다 — 이전 선택을 재사용하지 않는다.
@@ -887,9 +767,9 @@ public class PeriodPlanDraftGenerator {
 
         PlanInputs inputs = new PlanInputs(catalogs, selection, retrieved, new java.util.LinkedHashSet<>(),
                 RETRIEVAL_CAPS[0], contexts, requested, facts, moreEvidenceLines, changesFromPrevious, List.of(),
-                timeNote, scopes);
+                scopes);
         PlanPrompt prompt = fitPrompt(spec, courses, availability, days, available, target, confidence, maxItems,
-                cappedByItemLimit, generationId, capturedAt, inputs);
+                generationId, capturedAt, inputs);
         inputs = prompt.inputs();
 
         // ===== 4. 최종 계획 호출(+ 복구 1회) =====
@@ -927,9 +807,9 @@ public class PeriodPlanDraftGenerator {
                         + "개를 더 읽었다" + (blankToNull(ai.moreEvidence().reason()) == null ? ""
                         : " (이유: " + PlanCatalogText.cut(PlanCatalogText.flat(ai.moreEvidence().reason()), 200) + ")");
                 inputs = new PlanInputs(catalogs, selection, retrieved, new java.util.LinkedHashSet<>(), RETRIEVAL_CAPS[0],
-                        contexts, requested, facts, moreEvidenceLines, changesFromPrevious, List.of(note), timeNote, scopes);
+                        contexts, requested, facts, moreEvidenceLines, changesFromPrevious, List.of(note), scopes);
                 prompt = fitPrompt(spec, courses, availability, days, available, target, confidence, maxItems,
-                        cappedByItemLimit, generationId, capturedAt, inputs);
+                        generationId, capturedAt, inputs);
                 inputs = prompt.inputs();
                 opts.stage(PlanGenerationProgress.Stage.PLANNING);
                 traceEntries.add(planTrace("PLAN_MORE_EVIDENCE", prompt, inputs, catalogs));
@@ -957,9 +837,6 @@ public class PeriodPlanDraftGenerator {
                 capturedAt, courses, provenance, prompt.deadlineFacts(), prompt.existingByRef(), serverUnread,
                 changesFromPrevious);
         saveTraces(spec.userId(), generationId, traceEntries);
-        if (userTimeLimit != null) {
-            normalized = fitToUserTime(normalized, userTimeLimit);
-        }
         if (normalized.items().isEmpty() && normalized.adjustments().isEmpty()) {
             log.warn("계획 초안: 쓸 항목이 없다. userId={}, 모델 항목 수={}, 고른 구간={}, workflowId={}", spec.userId(),
                     ai.items() == null ? 0 : ai.items().size(), selection.sections().size(), generationId);
@@ -1013,8 +890,6 @@ public class PeriodPlanDraftGenerator {
         if (normalized.strategy().deferred() != null) {
             normalized.strategy().deferred().forEach(d -> modelReasons.add(d.reason()));
         }
-        // 예산에 쓴 조건과 분량을 초안에 고정한다 — 미리보기·배치·확정이 같은 값을 다시 쓴다(합의를 다시 골라 읽지 않는다).
-        scopeReport = scopeReport.withStudyTime(null).withTime(condition, timeBudgetView);
         var checked = com.jungwoo.project.memo.plan.scope.ScopeChecks.check(scopeReport,
                 normalized.items().stream().map(com.jungwoo.project.memo.ai.dto.ProposalItem::courseId).toList(), modelReasons);
         scopeReport = checked.report().withIntentWarnings(intentWarnings(spec, facts, scopeResult.scopes()));
@@ -1031,7 +906,7 @@ public class PeriodPlanDraftGenerator {
         return new Generated(spec, target, target, null, false,
                 blankToNull(ai.title()) != null ? ai.title() : defaultTitle(spec.start(), spec.end()),
                 blankToNull(ai.goalSummary()) != null ? ai.goalSummary() : normalized.strategy().goal(),
-                normalized.items(), available, confidence, available - target, false, cappedByItemLimit,
+                normalized.items(), available, confidence, available - target, false, false,
                 finalStrategy, null, collector.build(), normalized.evidence(), summary,
                 new Extras(budgetSummary, snapshot, normalized.adjustments(), changesFromPrevious, reused,
                         facts.brief() == null ? null : facts.brief().briefId(),
@@ -1185,8 +1060,7 @@ public class PeriodPlanDraftGenerator {
 
     private com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.Result extractScopes(
             Spec spec, Facts facts, List<PlanMaterialContextService.CourseCatalog> catalogs, GenerationBudget budget,
-            List<com.jungwoo.project.memo.plan.trace.PlanGenerationTraceService.Entry> traceEntries, String generationId,
-            java.time.LocalTime timeReference) {
+            List<com.jungwoo.project.memo.plan.trace.PlanGenerationTraceService.Entry> traceEntries, String generationId) {
         if (scopeExtractor == null) {
             return new com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.Result(
                     com.jungwoo.project.memo.plan.scope.ScopeReport.SKIPPED, List.of(), null, null, null, "범위 추출기 없음");
@@ -1194,8 +1068,7 @@ public class PeriodPlanDraftGenerator {
         List<String> agreed = agreedLinesOf(spec, facts);
         long startedAt = System.currentTimeMillis();
         var result = scopeExtractor.extract(new com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.Request(
-                spec.userId(), generationId, spec.instruction(), agreed, catalogs, timeReference,
-                LocalDateTime.now(clock.withZone(ZoneId.of(defaultTimeZoneId))), spec.start(), spec.days()));
+                spec.userId(), generationId, spec.instruction(), agreed, catalogs));
         if (result.prompt() != null) {
             budget.record(GenerationBudget.Call.SCOPE, 1, result.estimatedTokens(), null,
                     System.currentTimeMillis() - startedAt,
@@ -1371,57 +1244,6 @@ public class PeriodPlanDraftGenerator {
         return com.jungwoo.project.memo.plan.scope.ScopeVerdict.judge(scopeResult.status(), scopeResult.incomplete(),
                 scopeResult.scopes(), sectionMaterial, shown, selectedNotIn, deliveredFull, refToSection, refToPart, items,
                 deferred, courseExclusions);
-    }
-
-    // ===== 사용자가 말한 시간 =====
-
-    /**
-     * 항목 합이 사용자가 말한 시간을 넘으면 뒤에서부터(덜 중요한 것부터) 덜어 낸다. 조용히 버리지 않는다 — 덜어 낸 항목은
-     * "미룬 범위"에 이유와 함께 남는다. 첫 항목 하나가 이미 넘치면 그 항목은 남긴다(빈 계획을 만들지 않는다).
-     */
-    static PlanResultNormalizer.Normalized fitToUserTime(PlanResultNormalizer.Normalized normalized, int limitMinutes) {
-        List<ProposalItem> items = normalized.items();
-        int total = items.stream().mapToInt(i -> i.expectedMinutes() == null ? 0 : i.expectedMinutes()).sum();
-        if (total <= limitMinutes || items.size() <= 1) {
-            return normalized;
-        }
-        // 덜어 낼 순서: OPTIONAL → SHOULD → MUST, 같은 중요도 안에서는 뒤의 것부터.
-        List<Integer> order = new ArrayList<>();
-        for (String priority : List.of("OPTIONAL", "SHOULD", "MUST")) {
-            for (int i = items.size() - 1; i >= 0; i--) {
-                String p = items.get(i).priority() == null ? "SHOULD" : items.get(i).priority();
-                if (p.equalsIgnoreCase(priority)) {
-                    order.add(i);
-                }
-            }
-        }
-        Set<Integer> dropped = new HashSet<>();
-        for (int index : order) {
-            if (total <= limitMinutes || dropped.size() >= items.size() - 1) {
-                break;
-            }
-            dropped.add(index);
-            total -= items.get(index).expectedMinutes() == null ? 0 : items.get(index).expectedMinutes();
-        }
-        if (dropped.isEmpty()) {
-            return normalized;
-        }
-        List<ProposalItem> keptItems = new ArrayList<>();
-        List<PlanItemEvidence> keptEvidence = new ArrayList<>();
-        List<PlanStrategy.Deferred> deferred = new ArrayList<>(normalized.strategy().deferred() == null
-                ? List.of() : normalized.strategy().deferred());
-        for (int i = 0; i < items.size(); i++) {
-            if (dropped.contains(i)) {
-                deferred.add(new PlanStrategy.Deferred(items.get(i).title(),
-                        "말해 준 시간(" + limitMinutes + "분) 안에 들어가지 않아 이번에는 뺐어요.", items.get(i).topicId(), null));
-            } else {
-                keptItems.add(items.get(i));
-                keptEvidence.add(normalized.evidence().get(i));
-            }
-        }
-        log.info("계획 초안: 사용자가 말한 시간 {}분을 넘어 항목 {}개를 미룬 범위로 옮겼다", limitMinutes, dropped.size());
-        return new PlanResultNormalizer.Normalized(keptItems, keptEvidence, normalized.strategy().withDeferred(deferred),
-                normalized.adjustments(), normalized.existingDecisions(), normalized.unknownRefs());
     }
 
     // ===== 프로젝트별 처리 결과·전달 기록 =====
@@ -1931,18 +1753,16 @@ public class PeriodPlanDraftGenerator {
                       List<PlanMaterialRetriever.Retrieved> retrieved, Set<Long> budgetDropped, int cap,
                       List<UserContext> contexts, PlanRequestedMaterialResolver.Resolution requested, Facts facts,
                       int moreLines, List<String> changesFromPrevious, List<String> roundNotes,
-                      /** 사용자가 말한 "쓸 수 있는 시간"으로 예산을 줄였을 때의 설명. 없으면 null. */
-                      String timeNote,
                       /** (2026-10-18) 서버가 확정한 요청 범위. 없으면 빈 목록 */
                       List<com.jungwoo.project.memo.plan.scope.RequestScope> scopes) {
         PlanInputs withCap(int newCap) {
             return new PlanInputs(catalogs, selection, retrieved, budgetDropped, newCap, contexts, requested, facts,
-                    moreLines, changesFromPrevious, roundNotes, timeNote, scopes);
+                    moreLines, changesFromPrevious, roundNotes, scopes);
         }
 
         PlanInputs withMoreLines(int lines) {
             return new PlanInputs(catalogs, selection, retrieved, budgetDropped, cap, contexts, requested, facts, lines,
-                    changesFromPrevious, roundNotes, timeNote, scopes);
+                    changesFromPrevious, roundNotes, scopes);
         }
     }
 
@@ -1960,20 +1780,20 @@ public class PeriodPlanDraftGenerator {
 
     /** 예산에 맞을 때까지 목록 → 원문 상한 → 원문 제외 순으로 줄인다. */
     private PlanPrompt fitPrompt(Spec spec, List<Course> courses, AvailabilityEstimateResult availability, int days,
-                                 int available, int target, String confidence, int maxItems, boolean cappedByItemLimit,
+                                 int available, int target, String confidence, int maxItems,
                                  String generationId, LocalDateTime capturedAt, PlanInputs inputs) {
         PlanPrompt prompt = null;
         for (int retrievalCap : RETRIEVAL_CAPS) {
             inputs = inputs.withCap(retrievalCap);
             prompt = planPrompt(spec, courses, availability, days, available, target, confidence, maxItems,
-                    cappedByItemLimit, generationId, capturedAt, inputs);
+                    generationId, capturedAt, inputs);
             if (prompt.estimatedTokens() <= planInputTokenBudget) {
                 return prompt;
             }
             if (inputs.moreLines() > 0) {
                 inputs = inputs.withMoreLines(0);
                 prompt = planPrompt(spec, courses, availability, days, available, target, confidence, maxItems,
-                        cappedByItemLimit, generationId, capturedAt, inputs);
+                        generationId, capturedAt, inputs);
                 if (prompt.estimatedTokens() <= planInputTokenBudget) {
                     return prompt;
                 }
@@ -2004,14 +1824,14 @@ public class PeriodPlanDraftGenerator {
             }
             budgetDropped.addAll(dropping);
             prompt = planPrompt(spec, courses, availability, days, available, target, confidence, maxItems,
-                    cappedByItemLimit, generationId, capturedAt, inputs);
+                    generationId, capturedAt, inputs);
         }
         return prompt;
     }
 
     private PlanPrompt planPrompt(Spec spec, List<Course> courses, AvailabilityEstimateResult availability, int days,
                                   int available, int target, String confidence, int maxItems,
-                                  boolean cappedByItemLimit, String generationId, LocalDateTime capturedAt,
+                                  String generationId, LocalDateTime capturedAt,
                                   PlanInputs inputs) {
         /*
          * ★ 스냅샷은 프롬프트를 만들면서 같은 자리에서 모은다. 예산에 맞추느라 여러 번 만들면 매번 새 수집기로 만든다 —
@@ -2024,7 +1844,7 @@ public class PeriodPlanDraftGenerator {
         Map<String, PlanResultNormalizer.DeadlineFact> deadlineFacts = new LinkedHashMap<>();
         Map<String, ExecutionItem> existingByRef = new LinkedHashMap<>();
         String text = buildUserPrompt(spec, courses, availability, days, available, target, confidence, maxItems,
-                cappedByItemLimit, collector, inputs, refBySection, rendered, deadlineFacts, existingByRef, capturedAt);
+                collector, inputs, refBySection, rendered, deadlineFacts, existingByRef, capturedAt);
         return new PlanPrompt(text, collector, tokenEstimator.estimateCall(SYSTEM_PROMPT, text), refBySection, rendered,
                 deadlineFacts, existingByRef, inputs);
     }
@@ -2092,50 +1912,6 @@ public class PeriodPlanDraftGenerator {
             total += Math.max(0, window.durationMinutes());
         }
         return Math.toIntExact(total);
-    }
-
-    /**
-     * 사용자가 말한 시간으로 정한 학습 예산(분). 말하지 않았으면 null.
-     *
-     * <p>분을 말했으면 그 값, 시간대만 말했으면("밤 12시까지") 그 시간대 안의 남는 시간이다. 어느 쪽이든 실제로 남는 시간(시간대를
-     * 말했으면 그 안)보다 크게는 잡지 않는다 — 배치할 자리가 없는 분량은 계획이 아니다.
-     */
-    /** 계획 첫날의 남는 시간이 시작하는 시각(오늘이면 지금 이후). 없으면 null. 오전·오후를 말하지 않은 시각의 기준이다. */
-    static LocalTime firstWindowStart(List<AvailabilityWindow> windows, LocalDate day) {
-        return windows.stream().map(AvailabilityWindow::startAt).filter(t -> t.toLocalDate().equals(day))
-                .min(LocalDateTime::compareTo).map(LocalDateTime::toLocalTime).orElse(null);
-    }
-
-    public static Integer userTimeOf(PlanBriefService.TimeBudget said, List<AvailabilityWindow> windows, int available, int days) {
-        if (said == null) {
-            return null;
-        }
-        int room = said.hasWindow() ? minutesWithin(windows, said) : available;
-        Integer total = said.totalFor(days);
-        int minutes = total == null ? room : Math.min(total, room);
-        return Math.max(MIN_ITEM_MINUTES, minutes);
-    }
-
-    /** 남는 시간 중 사용자가 말한 시간대(날마다 from~until) 안에 드는 분. */
-    static int minutesWithin(List<AvailabilityWindow> windows, PlanBriefService.TimeBudget said) {
-        long total = 0;
-        for (AvailabilityWindow w : windows) {
-            LocalDate day = w.startAt().toLocalDate();
-            LocalDateTime from = max(w.startAt(), said.windowStartOn(day));
-            LocalDateTime to = min(w.endAt(), said.windowEndOn(day));
-            if (from.isBefore(to)) {
-                total += java.time.Duration.between(from, to).toMinutes();
-            }
-        }
-        return Math.toIntExact(total);
-    }
-
-    private static LocalDateTime max(LocalDateTime a, LocalDateTime b) {
-        return a.isAfter(b) ? a : b;
-    }
-
-    private static LocalDateTime min(LocalDateTime a, LocalDateTime b) {
-        return a.isBefore(b) ? a : b;
     }
 
     public static final String CONFIDENCE_ALL_DEFAULT = "기본 시간대(하루 기본 창에서 확정 일정을 뺀 시간)를 사용한 추정";
@@ -2220,16 +1996,16 @@ public class PeriodPlanDraftGenerator {
             }
 
             [언제 할지]
-            - 모든 새 항목에 scheduledDate와 startTime을 넣는다. [남는 시간] 구간 안에서만, 항목끼리 겹치지 않게, 지금 시각에서
-              30분 이상 뒤부터 잡는다(서버가 검사하고, 어긋난 항목은 가까운 빈 시간으로 옮긴다).
-            - 사용자가 시간 범위나 끝나는 시각을 말했으면(예: "지금부터 새벽 1시까지", "오늘 밤만") 그 범위 안에만 항목을
-              넣는다. 그 범위가 [남는 시간]보다 넓으면(자정을 넘기는 등) 사용자 말이 기준이다. 그 범위 밖의 날짜·시간은
-              기간 안이라도 비워 둔다 — 강도는 그 범위 안을 얼마나 촘촘히 채울지이지, 범위를 넓히라는 뜻이 아니다.
-            - 범위를 말하지 않았으면 기간 전체에 나눠 담고 첫날에 몰지 않는다. 마감·수업 순서를 따른다 — 수업 직후 복습은 그 수업이 끝난 뒤(가능하면
-              같은 날), 수업 전 준비는 그 수업 전에 둔다. 같은 날 항목 사이는 조금 띄운다.
-            - 생활 조건(하루에 공부할 수 있는 양, 공부가 잘 되는 시간대, 식사·잠·이동)은 사용자가 말한 것을 그대로 따른다
-              ([사용자가 말한 시간]·[사용자 지시]·[상담에서 합의한 것]·사용자에 대해 알고 있는 것). 말한 적이 없으면 [시간]의
-              강도에 맞춰 네가 정하고(집중이면 넉넉하게, 가볍게면 적게), 어떻게 가정했는지 assumptions에 한 줄로 적는다.
+            - 모든 새 항목에 scheduledDate와 startTime을 넣는다. 대화와 사실([시간]의 지금 시각, [이번 기간에 이미 등록된 일정],
+              [상담에서 합의한 것], [사용자 지시])을 보고 네가 정한다. 서버는 네가 정한 시각을 옮기지 않는다 — 등록된 일정이나
+              다른 항목과 겹치거나, 지금에서 30분 안이거나 지났으면 그 항목은 "못 넣은 항목"으로 빠진다.
+            - [이번 기간에 이미 등록된 일정]과 겹치지 않게, 항목끼리 겹치지 않게, 지금 시각에서 30분 이상 뒤부터 잡는다.
+            - 언제 할지 사용자가 말한 것(시간 범위·끝나는 시각·"오늘 밤만" 등)을 따른다. 말이 애매하면("12시나 1시까지") 네가
+              뜻을 정하고, 그 범위를 넘겨 다른 날을 채우지 않는다. 자정을 넘기면 다음 날 날짜로 적는다.
+            - 말하지 않았으면 기간 전체에 나눠 담고 첫날에 몰지 않는다. 마감·수업 순서를 따른다 — 수업 직후 복습은 그 수업이 끝난 뒤(가능하면
+              같은 날), 수업 전 준비는 그 수업 전에 둔다. 같은 날 항목 사이는 조금 띄운다. 잠·식사는 상식대로 비워 둔다.
+            - 하루에 얼마나 할지는 사용자가 말한 것을 따르고, 말하지 않았으면 [시간]의 강도와 상식으로 정한다.
+            - 시간에 대해 가정한 것(애매한 말을 어떻게 읽었는지, 잠·식사 시간)은 assumptions에 한 줄로 적는다.
             - timeReason에는 그 날·그 시각을 고른 이유를 사람이 읽을 말로 한 줄 적는다(예: "월 자료구조 수업이 12시에 끝난 뒤").
             - 일일 반복: 합의가 "매일 15분"처럼 실행 빈도(반복 빈도)이면 기간의 날짜마다 항목 하나를 만들고 각 항목에 그 날짜를
               적는다. "하루 15분까지"처럼 상한만 합의됐으면 매일 항목을 만들지 않는다.
@@ -2243,8 +2019,7 @@ public class PeriodPlanDraftGenerator {
             - 자료가 있으면 자료를 바탕으로 짠다. 자료가 없거나 부족해도 계획을 비우지 않는다 — 과목명·학년·지금 시기·사용자가
               말한 것으로 그 과목에서 지금 다룰 법한 내용을 추정해 연습을 만든다(origin AI_PRACTICE). 그렇게 추정했다면
               assumptions에 "○○ 진도는 일반적인 순서로 가정" 같은 한 줄을 적는다.
-            - 분량은 이 기간에 실제로 도움이 될 만큼 담는다. [시간]의 학습 예산은 넘기지 않는 상한이고, 하루 분량은 위 생활
-              조건을 따른다. expectedMinutes는 %d~%d 사이다.
+            - 분량은 이 기간에 실제로 도움이 될 만큼 담는다. 하루 분량은 위 [언제 할지]를 따른다. expectedMinutes는 %d~%d 사이다.
             - 사용자의 지시·합의([사용자 지시], [상담에서 합의한 것])를 이어받는다. 바꿔야 하면 strategy.changes에 무엇을 왜 바꿨는지 적는다.
             - 실행 기록: 완료한 것은 다시 만들지 않고, 일부만 한 것은 남은 분량을 반영한다(reflects).
               [이 기간에 이미 있는 일정]의 계획 항목(#표시)은 existingItems로 KEEP·REDUCE·MOVE·DROP을 정하고, 같은 내용을 새로 만들지 않는다.
@@ -2264,20 +2039,14 @@ public class PeriodPlanDraftGenerator {
             """.formatted(AiStreamParser.DELIMITER, MIN_ITEM_MINUTES, MAX_ITEM_MINUTES);
 
     /**
-     * 강도별로 예산을 얼마나 실제 항목으로 채울지(2026-11-28). 예전에는 강도와 상관없이 "예산은 상한이지 할당량이 아니다"만
-     * 말해서, 상위 모델이 집중 강도에서도 하루 2~3시간에 멈췄다 — 사용자는 생산성을 끌어올리고 싶은데 계획이 처졌다.
-     * 항목 길이를 늘려 채우지 말고 항목 수로 채운다는 원칙(바로 앞 문장)은 그대로다. 사용자가 말한 시간 상한이 이 비율보다 먼저다.
+     * 강도 한 마디. (2026-11-29) 예전에는 강도마다 예산의 몇 %를 채울지(intensityFillRule: 가볍게 일부·보통 절반 이상·집중 80% 이상)를
+     * 말했는데, 집중의 "80% 채우기"가 사용자가 말한 시간 범위보다 앞서 다음 날 하루를 통째로 채웠다(대화 2182). 이제 숫자 없이 뜻만 준다.
      */
-    static String intensityFillRule(PlanIntensity intensity) {
+    static String intensityWord(PlanIntensity intensity) {
         return switch (intensity == null ? PlanIntensity.DEFAULT : intensity) {
-            // (2026-11-28) 채우기 규칙이 사용자가 말한 시간 범위보다 앞서, "지금부터 새벽 1시까지"에 다음 날 하루를 통째로 채웠다(대화 2182).
-            // 이제 채우는 대상은 사용자가 말한 범위 안이다.
-            case LIGHT -> "강도는 가볍게다: 핵심만 담고 예산을 다 쓰지 않아도 된다.";
-            case NORMAL -> "강도는 보통이다: 예산의 절반 이상을 실제 학습 항목으로 채운다. 사용자가 시간 범위를 말했으면 "
-                    + "그 범위 안에서만 채운다.";
-            case FOCUSED -> "강도는 집중이다: 예산의 대부분(80% 이상)을 실제 학습 항목으로 채운다. 하루에 여러 블록을 넣고 "
-                    + "수업이 없는 날·주말은 길게 쓴다. 블록 사이 짧은 휴식은 둔다. 사용자가 시간 범위·상한을 말했으면 그 범위 "
-                    + "안에서만 채운다.";
+            case LIGHT -> "가볍게";
+            case NORMAL -> "보통";
+            case FOCUSED -> "집중(많이 하고 싶어 한다)";
         };
     }
 
@@ -2385,7 +2154,7 @@ public class PeriodPlanDraftGenerator {
 
     private String buildUserPrompt(Spec spec, List<Course> courses, AvailabilityEstimateResult availability,
                                    int days, int available, int target, String confidence, int maxItems,
-                                   boolean cappedByItemLimit, ProvenanceCollector collector, PlanInputs inputs,
+                                   ProvenanceCollector collector, PlanInputs inputs,
                                    Map<Long, String> refBySection,
                                    Map<Long, PlanMaterialRetriever.Rendered> rendered,
                                    Map<String, PlanResultNormalizer.DeadlineFact> deadlineFacts,
@@ -2401,28 +2170,16 @@ public class PeriodPlanDraftGenerator {
                 .append(" (").append(days).append("일, 지금은 ").append(today).append(' ')
                 .append(now.toLocalTime().format(TIME_FMT)).append(")\n\n");
 
+        /*
+         * (2026-11-29) 예전에는 여기에 추정 남는 시간·강도 비율 학습 예산(분)·채우기 비율(intensityFillRule)과
+         * [사용자가 말한 시간](서버가 해석한 시간 조건·요청량·목표)을 실었다. 이제 사실만 준다 — 지금 시각, 강도 한 마디, 항목 상한.
+         * 언제·얼마나는 계획 AI가 대화와 고정 일정을 보고 정한다.
+         */
         sb.append("[시간]\n")
-                .append("이 기간의 추정 남는 시간은 약 ").append(available).append("분이다")
-                .append("(고정 일정과 지난 시간을 뺀 값, ").append(confidence).append("). ")
-                .append("강도 ").append(spec.intensity().name()).append("(남는 시간의 ")
-                .append(spec.intensity().getFillPercent()).append("%) 기준 학습 예산은 ")
-                .append(target).append("분이다. ")
-                .append("이 목표는 계획 예산이지 소진할 할당량이 아니다 — ")
-                .append("항목들의 예상 시간 합이 목표를 넘기지 않게 하되, 목표를 채우려고 항목 시간을 ")
-                .append("늘리지 마라.\n")
-                .append(intensityFillRule(spec.intensity())).append('\n')
+                .append("지금은 ").append(today).append(' ').append(now.toLocalTime().format(TIME_FMT)).append("이다. ")
+                .append("강도: ").append(intensityWord(spec.intensity())).append(".\n")
                 .append("항목은 최대 ").append(maxItems).append("개다(넘으면 안 되는 최대치).\n\n");
         appendScopes(sb, inputs.scopes(), inputs.catalogs(), collector);
-        if (inputs.timeNote() != null) {
-            sb.append("[사용자가 말한 시간]\n").append(inputs.timeNote()).append("\n\n");
-        }
-        if (cappedByItemLimit) {
-            sb.append("[분량 안내]\n")
-                    .append("이 기간의 남는 시간에 강도를 적용한 값은 위 학습 예산보다 크지만, 한 번에 ")
-                    .append("계획할 수 있는 최대치(항목 ").append(maxItems).append("개 × ")
-                    .append(MAX_ITEM_MINUTES).append("분)에 맞춰 예산을 줄였다. ")
-                    .append("이 예산 안에서 지금 가장 중요한 것부터 담아라.\n\n");
-        }
 
         appendAvailabilityBlocks(sb, availability, available, confidence, spec.intensity(), target, collector);
 
@@ -2538,31 +2295,11 @@ public class PeriodPlanDraftGenerator {
                             "endAt", window.endAt()),
                     renderSpan(window.startAt(), window.endAt()) + " " + window.label()).text()).append('\n');
         }
-        sb.append("이 시간은 새로 만들 대상이 아니다. 계획은 이 시간을 피해 잡힌다.\n\n");
-
-        sb.append("[남는 시간(추정)]\n");
-        // 배치(미리보기·확정)와 같은 칸으로 보여 준다 — 자정을 넘는 범위는 날짜에서 나뉜 두 칸이다. 하나로 보여 주면 모델이 두 칸보다 긴
-        // 항목을 만들어 배치되지 않는다.
-        List<AvailabilityWindow> windows = PlanPlacementService.splitAtMidnight(availability.windows());
-        if (windows.isEmpty()) {
-            sb.append("(없음)\n");
-        }
-        shown = 0;
-        for (AvailabilityWindow window : windows) {
-            if (shown++ >= MAX_WINDOW_LINES) {
-                sb.append("- … 외 ").append(windows.size() - MAX_WINDOW_LINES).append("구간\n");
-                break;
-            }
-            sb.append("- ").append(renderSpan(window.startAt(), window.endAt()))
-                    .append(" (").append(window.durationMinutes()).append("분)\n");
-        }
-        sb.append("합계 약 ").append(available).append("분 · ").append(confidence)
-                .append(". 사용자가 확정한 값이 아니라 추정이므로 확정된 것처럼 말하지 않는다.\n");
-        if (windows.size() > availability.windows().size()) {
-            long longest = windows.stream().mapToLong(AvailabilityWindow::durationMinutes).max().orElse(0);
-            sb.append("칸이 자정에서 나뉜다 — 항목 하나는 가장 긴 칸(").append(longest).append("분)을 넘지 않게 나눈다.\n");
-        }
-        sb.append("\n");
+        sb.append("이 시간은 새로 만들 대상이 아니다. 새 항목은 이 시간과 겹치지 않게 잡는다.\n\n");
+        /*
+         * (2026-11-29) 예전에는 여기에 [남는 시간(추정)] — 하루 기본 창(09:00~24:00)에서 일정을 뺀 칸 — 을 싣고 그 안에만 잡게 했다.
+         * 근거 없는 추정 창이 "1시까지" 같은 말을 자정에서 잘랐다. 이제 고정 일정만 주고 나머지는 계획 AI가 정한다.
+         */
 
         recordAvailabilityCalculations(availability, available, confidence, intensity, target,
                 busyTruncated, collector);

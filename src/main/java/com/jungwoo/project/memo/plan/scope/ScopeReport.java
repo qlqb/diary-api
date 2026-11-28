@@ -26,6 +26,7 @@ public record ScopeReport(String status, List<RequestScope> scopes, List<PartSta
                            * (2026-10-19) 사용자가 이번 요청에서 말한 쓸 수 있는 시간 — 자료를 보지 않는 범위 추출이 원문에서 뽑고 서버가
                            * 원문 문장과 값을 대조해 확인한 것만. 예산 계산과 배치가 이것을 쓴다. 없으면 null
                            */
+                          /* (2026-11-29) 새 초안에서는 studyTime·timeCondition·timeBudget 모두 null — 서버가 시간을 해석하지 않는다. 옛 초안 JSON 호환용 */
                           StudyTime studyTime,
                           /**
                            * (2026-10-25) 이번 초안이 쓴 시간 조건(해석값·근거·메모·확인 못 한 부분). 생성·미리보기·배치·확정이 이 값을 그대로

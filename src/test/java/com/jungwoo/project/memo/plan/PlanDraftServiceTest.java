@@ -262,19 +262,21 @@ class PlanDraftServiceTest {
         assertThat(service.createDraft(USER_ID, request(null)).getTargetMinutes()).isEqualTo(390);
     }
 
+    /*
+     * (2026-11-29) 예전에는 추정 남는 시간(하루 기본 창 09:00~24:00에서 일정을 뺀 값)이 0이면 모델을 부르지 않고 "시간 없음"으로
+     * 끝냈다. 기본 창은 근거 없는 추정이라 밤 늦게 "지금부터 1시까지"를 말해도 0분이 되어 계획이 막혔다. 이제 언제 할지는 계획 AI가
+     * 정하므로 추정이 0분이어도 모델을 부른다.
+     */
     @Test
-    void zeroAvailability_doesNotCallTheModel_andReturnsGuidanceInsteadOfAnEmptyDraft() {
+    void zeroEstimatedAvailability_stillCallsTheModel() {
         givenAvailableMinutes(0);
+        givenAiResponse(null, null);
 
         PlanDraftResponse draft = service.createDraft(USER_ID, request(null));
 
-        assertThat(draft.isNoAvailableTime()).isTrue();
-        assertThat(draft.getProposal()).isNull();
-        assertThat(draft.getProposalId()).isNull();
+        assertThat(draft.isNoAvailableTime()).isFalse();
         assertThat(draft.getTargetMinutes()).isZero();
-        assertThat(draft.getAvailabilityConfidenceSummary()).isEqualTo("배치할 수 있는 시간이 없음");
-        verify(aiConsultationClient, never()).streamTurn(any(), any(), anyInt());
-        verify(aiProposalService, never()).createFromItems(anyLong(), any(), any(), any(), any(), any(), any(), anyInt(), any());
+        verify(aiProposalService).createFromItems(anyLong(), any(), any(), any(), any(), any(), any(), anyInt(), any());
     }
 
     // ===== 항목 상한과 예산 =====
@@ -326,9 +328,9 @@ class PlanDraftServiceTest {
     }
 
     /*
-     * 예산이 "30개 × 120분 = 3,600분"을 넘으면 한 제안에 담기지 않는다. 거절하지 않고 예산을
-     * 상한으로 깎은 뒤 그 사실을 응답과 프롬프트에 싣는다 — 31일 집중은 정상적인 조합이고,
-     * 400을 내면 "긴 계획은 만들 수 없다"가 된다.
+     * 예산이 "30개 × 120분 = 3,600분"을 넘으면 한 제안에 담기지 않는다. 거절하지 않고 예산을 상한으로 깎는다 — 31일 집중은
+     * 정상적인 조합이다. (2026-11-29) 예전에는 깎은 사실을 응답(targetCappedByItemLimit·uncoveredMinutes)과 프롬프트([분량 안내])에
+     * 실었다. 이제 예산은 계획 입력에 싣지 않으므로 둘 다 없다.
      */
     @Test
     void budgetAboveTheCap_isClampedAndReported_notRejected() {
@@ -341,8 +343,8 @@ class PlanDraftServiceTest {
 
         // 7,980 × 85% = 6,783 → 15분 내림 6,780. 상한 3,600으로 깎인다.
         assertThat(draft.getTargetMinutes()).isEqualTo(3600);
-        assertThat(draft.isTargetCappedByItemLimit()).isTrue();
-        assertThat(draft.getUncoveredMinutes()).isEqualTo(6780 - 3600);
+        assertThat(draft.isTargetCappedByItemLimit()).isFalse();
+        assertThat(draft.getUncoveredMinutes()).isNull();
         assertThat(draft.getEstimatedAvailableMinutes()).isEqualTo(7980);
         // 저장되는 목표도 깎인 값이다 — 스냅샷과 화면이 어긋나지 않는다.
         verify(aiProposalMapper).updatePlanMetadata(eq(77L), eq(USER_ID), any(), any(),
@@ -350,17 +352,16 @@ class PlanDraftServiceTest {
 
         ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
         verify(aiConsultationClient).streamTurn(org.mockito.ArgumentMatchers.argThat((String s) -> !com.jungwoo.project.memo.plan.selection.PlanSelectionFixture.isSelection(s)), userPrompt.capture(), anyInt());
-        assertThat(userPrompt.getValue())
-                .contains("[분량 안내]")
-                .contains("이 예산 안에서 지금 가장 중요한 것부터 담아라");
+        assertThat(userPrompt.getValue()).doesNotContain("[분량 안내]");
     }
 
     /*
-     * (2026-11-28) 강도마다 예산을 얼마나 채울지 말한다. 예전에는 "예산은 상한"만 말해서 집중 강도에서도 하루 2~3시간에
-     * 멈췄다. 항목 길이를 늘려 채우지 않는다는 원칙은 그대로다.
+     * (2026-11-28) 강도마다 예산을 몇 % 채울지 말했다(집중 80% 이상).
+     * (2026-11-29) 그 채우기 규칙이 사용자가 말한 시간 범위보다 앞서 다음 날 하루를 통째로 채웠다(대화 2182). 이제 강도는 숫자 없는
+     * 한 마디이고, 서버가 해석한 [사용자가 말한 시간]·학습 예산·[남는 시간(추정)]도 싣지 않는다. 지금 시각은 싣는다.
      */
     @Test
-    void prompt_tellsHowMuchOfTheBudgetToFill_perIntensity() {
+    void prompt_givesIntensityAsAPlainWord_withoutFillPercentagesOrServerReadTime() {
         givenAiResponse(null, null);
         when(planVersionService.resolveIntensity(anyLong(), any())).thenReturn(PlanIntensity.FOCUSED);
 
@@ -369,11 +370,15 @@ class PlanDraftServiceTest {
         ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
         verify(aiConsultationClient).streamTurn(org.mockito.ArgumentMatchers.argThat((String s) -> !com.jungwoo.project.memo.plan.selection.PlanSelectionFixture.isSelection(s)), userPrompt.capture(), anyInt());
         assertThat(userPrompt.getValue())
-                .contains("강도는 집중이다: 예산의 대부분(80% 이상)을 실제 학습 항목으로 채운다")
-                .contains("목표를 채우려고 항목 시간을 늘리지 마라");
-        assertThat(PeriodPlanDraftGenerator.intensityFillRule(PlanIntensity.NORMAL)).contains("절반 이상");
-        assertThat(PeriodPlanDraftGenerator.intensityFillRule(PlanIntensity.LIGHT)).contains("핵심만");
-        assertThat(PeriodPlanDraftGenerator.intensityFillRule(null)).isEqualTo(PeriodPlanDraftGenerator.intensityFillRule(PlanIntensity.DEFAULT));
+                .contains("강도: 집중")
+                .contains("지금은 ")
+                .doesNotContain("80%")
+                .doesNotContain("절반 이상")
+                .doesNotContain("[사용자가 말한 시간]")
+                .doesNotContain("[남는 시간")
+                .doesNotContain("학습 예산");
+        assertThat(PeriodPlanDraftGenerator.intensityWord(PlanIntensity.LIGHT)).isEqualTo("가볍게");
+        assertThat(PeriodPlanDraftGenerator.intensityWord(null)).isEqualTo(PeriodPlanDraftGenerator.intensityWord(PlanIntensity.DEFAULT));
     }
 
     @Test
@@ -407,8 +412,11 @@ class PlanDraftServiceTest {
                 .doesNotContain("학습 항목에 없는 것을 지어내지 마라");
     }
 
+    /*
+     * (2026-11-29) 예전에는 추정 남는 시간·강도 비율 학습 예산·[남는 시간(추정)] 칸을 실었다. 이제 고정 일정과 지시만 싣는다.
+     */
     @Test
-    void promptCarriesTheAvailabilityAndTheBudget_asABudgetNotAQuota() {
+    void promptCarriesFixedScheduleAndInstruction_butNoEstimatedFreeTimeOrBudget() {
         givenAiResponse(BASELINE, null);
 
         service.createDraft(USER_ID, request("시험 전까지 자료구조 위주로"));
@@ -416,13 +424,11 @@ class PlanDraftServiceTest {
         ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
         verify(aiConsultationClient).streamTurn(org.mockito.ArgumentMatchers.argThat((String s) -> !com.jungwoo.project.memo.plan.selection.PlanSelectionFixture.isSelection(s)), userPrompt.capture(), anyInt());
         assertThat(userPrompt.getValue())
-                .contains("추정 남는 시간은 약 925분")
-                .contains("강도 NORMAL(남는 시간의 65%) 기준 학습 예산은 600분")
                 .contains("[이번 기간에 이미 등록된 일정]")
-                .contains("[남는 시간(추정)]")
-                .contains("합계 약 925분")
-                .contains("목표를 채우려고 항목 시간을 늘리지 마라")
                 .contains("시험 전까지 자료구조 위주로")
+                .doesNotContain("추정 남는 시간")
+                .doesNotContain("학습 예산")
+                .doesNotContain("[남는 시간(추정)]")
                 // 모델에게 숫자를 다시 정하라고 하지 않는다.
                 .doesNotContain("조정이 필요하면 조정하고");
     }
@@ -618,13 +624,13 @@ class PlanDraftServiceTest {
         ArgumentCaptor<String> systemPrompt = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
         verify(aiConsultationClient, org.mockito.Mockito.atLeastOnce()).streamTurn(systemPrompt.capture(), userPrompt.capture(), anyInt());
-        // (2026-11-28) 소형 모델용 길이 참고표는 걷어냈다. 예산은 상한이지 할당량이 아니라는 것과 5~120분 범위는 그대로다.
+        // (2026-11-28) 소형 모델용 길이 참고표는 걷어냈다. 5~120분 범위는 그대로다.
+        // (2026-11-29) 학습 예산(상한) 문장도 걷어냈다 — 예산을 계획 입력에 싣지 않는다.
         assertThat(systemPrompt.getValue())
-                .contains("학습 예산은 넘기지 않는 상한이고")
-                .contains("expectedMinutes는 5~120 사이다");
+                .contains("expectedMinutes는 5~120 사이다")
+                .doesNotContain("학습 예산");
         assertThat(userPrompt.getValue())
-                .contains("이 목표는 계획 예산이지 소진할 할당량이 아니다")
-                .contains("목표를 채우려고 항목 시간을 늘리지 마라")
+                .doesNotContain("학습 예산")
                 .doesNotContain("목표 근처가 되게");
     }
 

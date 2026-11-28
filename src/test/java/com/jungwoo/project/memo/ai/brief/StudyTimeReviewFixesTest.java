@@ -43,18 +43,5 @@ class StudyTimeReviewFixesTest {
                 PlanIntensity.NORMAL);
         assertThat(b.requestedMinutes()).isNull(); // 하루 3시간으로 늘려 잡지 않는다 — 물어본 뒤에 쓴다
     }
-
-    @Test
-    void 이틀_계획의_첫날만_말한_범위는_다음_날_항목을_막지_않는다() {
-        StudyTimeCondition c = new StudyTimeCondition(StudyTimeCondition.ADOPTED,
-                List.of(new StudyTimeCondition.Range(DAY, LocalTime.of(14, 0), LocalTime.of(20, 0), false, null)),
-                List.of(), null, null, "FILL", List.of(), List.of(), List.of());
-        var edit = new com.jungwoo.project.memo.ai.dto.AiProposalApplyRequest.EditedProposalItem();
-        edit.setProposalItemId(1L);
-        edit.setPlacementType(com.jungwoo.project.memo.execution.domain.PlacementType.TIME_FIXED);
-        edit.setScheduledStartAt(DAY.plusDays(1).atTime(10, 0));
-        edit.setScheduledEndAt(DAY.plusDays(1).atTime(11, 0));
-        assertThat(com.jungwoo.project.memo.plan.PlanConfirmScheduleGuardAccess.violations(List.of(edit), c, DAY, DAY.plusDays(1)))
-                .isEmpty();
-    }
+    // (2026-11-29) 확정이 말한 시간 조건을 받던 검사(첫날만 말한 범위가 다음 날 항목을 막지 않음)는 확정이 조건을 받지 않게 되어 지웠다.
 }

@@ -125,13 +125,17 @@ class RequestScopeFlowTest {
         return new com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.Origin(77L, null, "req-1", null, null);
     }
 
+    /*
+     * (2026-11-29) 예전에는 범위 추출이 원문에서 확인한 시간(studyTime → 시간 조건)이 예산·목표를 정하고, 넘치는 항목은 미룬 범위로
+     * 옮겼다(대화 2164의 "4시까지"). 원문 대조·합의 우선순위·VERIFY_FAILED 같은 규칙이 이 테스트들에 있었다. 이제 서버는 시간을
+     * 해석하지 않는다 — 사용자가 한 말은 대화 지시문과 합의 문장 그대로 계획 AI에 가고, 계획 AI가 정한 항목은 덜어 내지 않는다.
+     */
     @Test
-    void 범위_추출이_원문에서_확인한_시간은_AI_후보로_떨어진_합의_대신_예산을_정한다() {
-        // 대화 2164 재현(날짜 낱말은 계획 첫날 월요일로 바꿈 — 픽스처의 지금은 9/13, 계획은 9/14부터): "4시까지"는 상담 합의에서 근거 없는 AI 후보였다 — 예산은 하루 기본 창 그대로였다.
+    void 말한_시간은_해석하지_않고_원문_그대로_계획_AI에_가고_항목을_덜어_내지_않는다() {
         PlanSelectionFixture f = new PlanSelectionFixture();
         f.enableScopes();
         brief(f, timeItem("오늘 4시까지 공부한다. (쓸 수 있는 시간 하루 · ~16:00)",
-                com.jungwoo.project.memo.ai.brief.PlanBriefItem.SPEAKER_ASSISTANT, false));
+                com.jungwoo.project.memo.ai.brief.PlanBriefItem.SPEAKER_USER, true));
         f.course(1, "자료구조");
         f.material(10, "a.pdf", 1L);
         f.section(101, 10, "스택 개념", roles("CONCEPT"), 1, "원문-스택");
@@ -142,103 +146,23 @@ class RequestScopeFlowTest {
                 java.util.List.of(), java.util.List.of());
         f.planAnswer = prompt -> {
             String ref = refOf(prompt, "스택 개념");
-            return "{\"title\":\"t\",\"items\":[" + item("스택 과제", ref, 300, "MUST") + ","
-                    + item("스택 응용", ref, 200, "SHOULD") + "]}";
+            return "{\"title\":\"t\",\"items\":[" + item("스택 과제", ref, 120, "MUST") + ","
+                    + item("스택 응용", ref, 120, "SHOULD") + "]}";
         };
 
         Generated generated = f.generate(f.spec(com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.CONVERSATION_HEADER + "\n- 스택 과제 끝내고 싶어\n- 월요일 오후4시까지 가능해\n", origin()),
                 com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.Options.none());
 
-        // 픽스처 가용 창은 첫날 09:00부터 하나 — 09:00~16:00(420분)이 범위다(강도 비율 600분이 아니다). (2026-10-25) 범위를 채우되
-        // 연속 60분마다 10분 휴식 여유를 남긴다: 공부 360분 + 휴식 여유 60분.
-        assertThat(f.scopePrompts().get(0)).contains("[시각 기준] 09:00");
-        assertThat(generated.targetMinutes()).isEqualTo(360);
-        // 생성 뒤에도 그 시간을 넘는 항목은 미룬다
-        assertThat(generated.items()).extracting(i -> i.title()).containsExactly("스택 과제");
-        assertThat(generated.strategy().deferred()).extracting(d -> d.title()).contains("스택 응용");
-        assertThat(f.planPrompt()).contains("[사용자가 말한 시간]").contains("~16:00");
+        assertThat(f.scopePrompts().get(0)).doesNotContain("[시각 기준]");
+        assertThat(f.planPrompt())
+                .contains("월요일 오후4시까지 가능해")
+                .contains("오늘 4시까지 공부한다.")
+                .doesNotContain("[사용자가 말한 시간]");
+        assertThat(generated.items()).extracting(i -> i.title()).containsExactly("스택 과제", "스택 응용");
         ScopeReport report = generated.extras().scopeReport();
-        assertThat(report.status()).isEqualTo("EXTRACTED");
-        assertThat(report.timeCondition().windows().get(0).end()).isEqualTo(java.time.LocalTime.of(16, 0));
-        assertThat(report.timeBudget().capacityMinutes()).isEqualTo(420);
-        assertThat(report.timeBudget().breakReserveMinutes()).isEqualTo(60);
-    }
-
-    @Test
-    void 원문과_값이_다른_시간은_원문에서_읽은_값으로_예산에_쓴다() {
-        // (2026-11-28) 예전에는 모델 값(12:00)이 원문("오후4시까지")과 다르면 시간을 버렸다(VERIFY_FAILED). 이제 원문 값을 쓴다.
-        PlanSelectionFixture f = new PlanSelectionFixture();
-        f.enableScopes();
-        f.course(1, "자료구조");
-        f.material(10, "a.pdf", 1L);
-        f.section(101, 10, "스택 개념", roles("CONCEPT"), 1, "원문-스택");
-        f.scopeAnswer = prompt -> """
-                {"scopes":[],"studyTime":{"until":"12:00","quote":"월요일 오후4시까지 가능해"}}
-                """;
-        f.selectionAnswer = prompt -> selection(java.util.List.of(PlanSelectionFixture.handleOf(prompt, "스택 개념")),
-                java.util.List.of(), java.util.List.of());
-        f.planAnswer = prompt -> "{\"title\":\"t\",\"items\":[{\"title\":\"스택\",\"description\":\"한다 · 완료: 끝\","
-                + "\"expectedMinutes\":30,\"priority\":\"MUST\",\"courseId\":1,\"reason\":\"r\",\"refIds\":[\""
-                + refOf(prompt, "스택 개념") + "\"]}]}";
-
-        Generated generated = f.generate(f.spec(com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.CONVERSATION_HEADER + "\n- 월요일 오후4시까지 가능해\n", null),
-                com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.Options.none());
-
-        assertThat(f.planPrompt()).contains("[사용자가 말한 시간]").contains("~16:00");
-        assertThat(generated.extras().scopeReport().timeCondition().status()).isEqualTo("ADOPTED");
-    }
-
-    @Test
-    void 승인되지_않은_AI_정리_시간은_범위_추출의_시간을_막지_못한다() {
-        PlanSelectionFixture f = new PlanSelectionFixture();
-        f.enableScopes();
-        // 근거만 붙은 AI 정리(원문 대조 통과, 미승인) — 분량 "30분"을 빠뜨렸다
-        com.jungwoo.project.memo.ai.brief.PlanBriefItem grounded = new com.jungwoo.project.memo.ai.brief.PlanBriefItem(1,
-                "TIME_BUDGET", "오후 4시까지 (쓸 수 있는 시간 하루 · ~16:00)",
-                com.jungwoo.project.memo.ai.brief.PlanBriefItem.SPEAKER_ASSISTANT, false, false, false,
-                com.jungwoo.project.memo.ai.brief.PlanBriefItem.SCOPE_THIS_DRAFT, 10L, null, null, null, null, null, 1, java.util.List.of(),
-                java.time.LocalDateTime.of(2026, 9, 13, 9, 0), null, null, null, null, "매일 오후4시까지 30분만", 10L,
-                "매일 오후4시까지 30분만 공부할 수 있어");
-        brief(f, grounded);
-        f.course(1, "자료구조");
-        f.material(10, "a.pdf", 1L);
-        f.section(101, 10, "스택 개념", roles("CONCEPT"), 1, "원문-스택");
-        f.scopeAnswer = prompt -> """
-                {"scopes":[],"studyTime":{"minutes":30,"per":"DAY","until":"16:00","quote":"매일 오후4시까지 30분만 공부할 수 있어"}}
-                """;
-        f.selectionAnswer = prompt -> selection(java.util.List.of(PlanSelectionFixture.handleOf(prompt, "스택 개념")),
-                java.util.List.of(), java.util.List.of());
-        f.planAnswer = prompt -> "{\"title\":\"t\",\"items\":[" + item("스택", refOf(prompt, "스택 개념"), 30, "MUST") + "]}";
-
-        Generated generated = f.generate(f.spec(com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.CONVERSATION_HEADER + "\n- 매일 오후4시까지 30분만 공부할 수 있어\n", origin()),
-                com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.Options.none());
-
-        // 7일 계획 · 하루 30분 = 210분. AI 정리(~16:00만)를 썼다면 420분이었다.
-        assertThat(generated.targetMinutes()).isEqualTo(210);
-        assertThat(generated.extras().scopeReport().timeCondition().minutes()).isEqualTo(30);
-    }
-
-    @Test
-    void 사용자가_확인한_시간_합의가_있으면_합의가_먼저고_추출한_시간은_보고에_남기지_않는다() {
-        PlanSelectionFixture f = new PlanSelectionFixture();
-        f.enableScopes();
-        brief(f, timeItem("오늘 한 시간만 (쓸 수 있는 시간 60분 · 계획 전체)",
-                com.jungwoo.project.memo.ai.brief.PlanBriefItem.SPEAKER_USER, true));
-        f.course(1, "자료구조");
-        f.material(10, "a.pdf", 1L);
-        f.section(101, 10, "스택 개념", roles("CONCEPT"), 1, "원문-스택");
-        f.scopeAnswer = prompt -> """
-                {"scopes":[],"studyTime":{"until":"16:00","quote":"월요일 오후4시까지 가능해"}}
-                """;
-        f.selectionAnswer = prompt -> selection(java.util.List.of(PlanSelectionFixture.handleOf(prompt, "스택 개념")),
-                java.util.List.of(), java.util.List.of());
-        f.planAnswer = prompt -> "{\"title\":\"t\",\"items\":[" + item("스택", refOf(prompt, "스택 개념"), 30, "MUST") + "]}";
-
-        Generated generated = f.generate(f.spec(com.jungwoo.project.memo.plan.scope.PlanScopeExtractor.CONVERSATION_HEADER + "\n- 월요일 오후4시까지 가능해\n", origin()),
-                com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.Options.none());
-
-        assertThat(generated.targetMinutes()).isEqualTo(60);
-        assertThat(generated.extras().scopeReport().studyTime()).isNull();
+        assertThat(report.timeCondition()).isNull();
+        assertThat(report.timeBudget()).isNull();
+        assertThat(report.studyTime()).isNull();
     }
 
     @Test

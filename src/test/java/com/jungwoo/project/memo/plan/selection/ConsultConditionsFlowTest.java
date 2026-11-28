@@ -130,8 +130,12 @@ class ConsultConditionsFlowTest {
         assertThat(index.nodes().get(1).parentNodeId()).isEqualTo("p51:c1");
     }
 
+    /*
+     * (2026-11-29) 예전에는 TIME_BUDGET 합의("오늘 한 시간만")가 예산(60분)이 되어 [사용자가 말한 시간]으로 실리고, 넘치는 항목은
+     * 서버가 미룬 범위로 옮겼다. 이제 합의는 [상담에서 합의한 것]의 문장 그대로 계획 AI에 가고, 분량은 계획 AI가 정한다.
+     */
     @Test
-    void T07_사용자가_말한_시간은_강도_예산보다_우선이고_넘치는_항목은_이유와_함께_미룬_범위로_간다() {
+    void T07_사용자가_말한_시간은_합의_문장으로_계획_AI에_가고_서버가_항목을_덜어_내지_않는다() {
         PlanSelectionFixture f = new PlanSelectionFixture();
         f.course(1, "자료구조");
         f.material(10, "a.pdf", 1L);
@@ -150,12 +154,10 @@ class ConsultConditionsFlowTest {
         Generated generated = f.generate(f.spec("스택 위주로", new com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.Origin(
                 77L, null, "req-1", null, null)), com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.Options.none());
 
-        assertThat(f.planPrompt()).contains("[사용자가 말한 시간]").contains("60분");
-        assertThat(generated.targetMinutes()).isEqualTo(60);
-        assertThat(generated.items()).extracting(i -> i.title()).containsExactly("스택 핵심 회수");
-        assertThat(generated.strategy().deferred()).extracting(d -> d.title())
-                .contains("스택 구현 연습", "스택 응용 읽기");
-        assertThat(generated.strategy().deferred()).anyMatch(d -> d.reason().contains("60분"));
+        assertThat(f.planPrompt()).contains("[상담에서 합의한 것]").contains("오늘 한 시간만")
+                .doesNotContain("[사용자가 말한 시간]");
+        assertThat(generated.items()).extracting(i -> i.title())
+                .containsExactly("스택 핵심 회수", "스택 구현 연습", "스택 응용 읽기");
     }
 
     @Test
@@ -191,9 +193,12 @@ class ConsultConditionsFlowTest {
                 + ",\"priority\":\"" + priority + "\",\"courseId\":1,\"reason\":\"r\",\"refIds\":[\"" + ref + "\"]}";
     }
 
+    /*
+     * (2026-11-29) 예전에는 "밤 12시까지"면 그 시간대의 남는 시간(900분)을 채우라는 목표·휴식 여유를 [사용자가 말한 시간]으로
+     * 실었다. 이제 합의 문장만 실린다 — 언제까지 할지는 계획 AI가 그 문장을 읽고 정한다.
+     */
     @Test
-    void 밤_12시까지_한다고_하면_강도_비율이_아니라_그_시간대의_남는_시간을_채운다() {
-        // 기본 창 09:00~24:25(925분). 강도 NORMAL이면 600분이었는데, "밤 12시까지"면 09:00~24:00 900분을 채운다.
+    void 밤_12시까지_한다는_합의는_해석하지_않고_문장으로만_실린다() {
         PlanSelectionFixture f = new PlanSelectionFixture();
         f.course(1, "자료구조");
         f.material(10, "a.pdf", 1L);
@@ -208,23 +213,10 @@ class ConsultConditionsFlowTest {
         Generated generated = f.generate(f.spec("스택 위주로", new com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.Origin(
                 77L, null, "req-1", null, null)), com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.Options.none());
 
-        // (2026-10-25) 범위(09:00~24:00, 900분)를 채우되 휴식 여유를 남긴다: 공부 780분 + 휴식 여유 120분.
-        assertThat(generated.targetMinutes()).isEqualTo(780);
-        assertThat(f.planPrompt()).contains("[사용자가 말한 시간]").contains("~24:00").contains("900분")
-                .contains("휴식 여유 120분");
+        assertThat(generated.items()).hasSize(1);
+        assertThat(f.planPrompt()).contains("밤 12시까지 공부할게")
+                .doesNotContain("[사용자가 말한 시간]").doesNotContain("휴식 여유");
     }
 
-    @Test
-    void 말한_분이_시간대의_남는_시간보다_크면_남는_시간까지만_잡는다() {
-        List<com.jungwoo.project.memo.scheduling.domain.AvailabilityWindow> windows = List.of(
-                new com.jungwoo.project.memo.scheduling.domain.AvailabilityWindow(START.atTime(14, 0), START.plusDays(1).atStartOfDay(),
-                        com.jungwoo.project.memo.scheduling.domain.AvailabilitySource.DEFAULT_INFERENCE,
-                        com.jungwoo.project.memo.scheduling.domain.AvailabilityConfidence.LOW, "기본"));
-        PlanBriefService.TimeBudget evening = new PlanBriefService.TimeBudget(300, true, java.time.LocalTime.of(20, 0), "24:00");
-        assertThat(com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.userTimeOf(evening, windows, 600, 1)).isEqualTo(240);
-
-        PlanBriefService.TimeBudget hour = new PlanBriefService.TimeBudget(60, false);
-        assertThat(com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.userTimeOf(hour, windows, 600, 1)).isEqualTo(60);
-        assertThat(com.jungwoo.project.memo.plan.PeriodPlanDraftGenerator.userTimeOf(null, windows, 600, 1)).isNull();
-    }
+    // (2026-11-29) userTimeOf(말한 분과 시간대의 남는 시간 중 작은 값) 검사는 그 계산을 지워 함께 지웠다.
 }
