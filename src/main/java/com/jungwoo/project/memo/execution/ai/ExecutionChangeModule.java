@@ -340,14 +340,12 @@ public class ExecutionChangeModule implements ChangeModule {
             if (c.title() == null || c.title().isBlank() || c.scheduledDate() == null) {
                 return ChangeCheck.fail(ChangeCheck.INVALID, "제목과 날짜가 필요해요", op);
             }
-            // 서비스와 같은 규칙: 시각은 시작·끝을 함께, 끝이 뒤, 시작은 그 날짜(끝은 다음 날 00:00까지 허용)
+            // 서비스와 같은 규칙: 시각은 시작·끝을 함께, 끝이 뒤, 시작은 그 날짜(자정을 넘어도 24시간 안이면 허용, 2026-11-29)
             if ((c.scheduledStartAt() == null) != (c.scheduledEndAt() == null)) {
                 return ChangeCheck.fail(ChangeCheck.INVALID, "시작과 끝 시각을 함께 정해야 해요", op);
             }
-            if (c.scheduledStartAt() != null && (!c.scheduledEndAt().isAfter(c.scheduledStartAt())
-                    || !c.scheduledStartAt().toLocalDate().equals(c.scheduledDate())
-                    || (!c.scheduledEndAt().toLocalDate().equals(c.scheduledDate())
-                    && !c.scheduledEndAt().equals(c.scheduledDate().plusDays(1).atStartOfDay())))) {
+            if (c.scheduledStartAt() != null && !com.jungwoo.project.memo.execution.ExecutionItemService.fitsOneSitting(
+                    c.scheduledDate(), c.scheduledStartAt(), c.scheduledEndAt())) {
                 return ChangeCheck.fail(ChangeCheck.INVALID, "시각이 맞지 않아요(그날 안, 끝이 뒤)", op);
             }
             if (c.courseId() != null) {

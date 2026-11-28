@@ -454,8 +454,10 @@ public class ExecutionItemService {
         if (PlacementType.TIME_FIXED.equals(item.getPlacementType())) {
             if (timeGiven) {
                 newStart = LocalDateTime.of(toDate, request.getStartTime());
-                newEnd = request.getEndTime().equals(java.time.LocalTime.MIDNIGHT)
-                        ? toDate.plusDays(1).atStartOfDay() : LocalDateTime.of(toDate, request.getEndTime());
+                // 끝이 시작보다 이르거나 같으면 자정을 넘긴 것이다(23:40~00:40) — 끝은 다음 날이다.
+                newEnd = request.getEndTime().isAfter(request.getStartTime())
+                        ? LocalDateTime.of(toDate, request.getEndTime())
+                        : LocalDateTime.of(toDate.plusDays(1), request.getEndTime());
             } else {
                 long dayDiff = java.time.temporal.ChronoUnit.DAYS.between(fromDate, toDate);
                 newStart = item.getScheduledStartAt().plusDays(dayDiff);
@@ -466,6 +468,9 @@ public class ExecutionItemService {
         // move는 validatePlacement를 지나지 않으므로 여기서 같은 규칙을 건다.
         if (PlacementType.TIME_FIXED.equals(item.getPlacementType())) {
             requireMinutePrecision(newStart, newEnd);
+            if (!fitsOneSitting(toDate, newStart, newEnd)) {
+                throw new BadRequestException(ErrorCode.INVALID_TIME_RANGE);
+            }
         }
 
         boolean dateChanged = !toDate.equals(fromDate);
@@ -1010,10 +1015,7 @@ public class ExecutionItemService {
                 throw new BadRequestException(ErrorCode.INVALID_TIME_RANGE);
             }
             requireMinutePrecision(start, end);
-            // 하루 안의 시각이다. 끝만은 다음 날 00:00 정각(자정에 끝남)을 허용한다 — 23:00~24:00 공부가 그날의 마지막 칸이다.
-            // 자정을 넘는 부분은 다음 날짜 항목으로 나눈다(배치가 나눈다).
-            boolean endsAtMidnight = end.equals(scheduledDate.plusDays(1).atStartOfDay());
-            if (!scheduledDate.equals(start.toLocalDate()) || (!scheduledDate.equals(end.toLocalDate()) && !endsAtMidnight)) {
+            if (!fitsOneSitting(scheduledDate, start, end)) {
                 throw new BadRequestException(ErrorCode.INVALID_INPUT_VALUE);
             }
         } else if (PlacementType.DATE_ONLY.equals(placementType)) {
@@ -1024,6 +1026,20 @@ public class ExecutionItemService {
                 throw new BadRequestException(ErrorCode.MISSING_INPUT_VALUE);
             }
         }
+    }
+
+    /**
+     * 시각이 정해진 항목 하나가 "한 번 앉아서 하는 것"으로 맞는가: 시작은 그 날짜, 끝은 시작보다 뒤, 길이는 24시간 이하.
+     *
+     * <p>(2026-11-29) 예전에는 하루 안(끝은 다음 날 00:00 정각까지)만 허용하고, 자정을 넘는 부분은 배치가 다음 날 항목으로
+     * 나눴다. 계획 AI가 시각을 정하면서 23:40~00:40 같은 항목이 그대로 오자 확정이 "입력값이 올바르지 않습니다"로 통째로
+     * 거절됐다(초안 4475). 이제 자정을 넘어도 한 항목으로 둔다 — 날짜(scheduled_date)는 시작한 날이다.
+     */
+    public static boolean fitsOneSitting(LocalDate scheduledDate, LocalDateTime start, LocalDateTime end) {
+        return scheduledDate != null && start != null && end != null
+                && scheduledDate.equals(start.toLocalDate())
+                && end.isAfter(start)
+                && !end.isAfter(start.plusHours(24));
     }
 
     /**
