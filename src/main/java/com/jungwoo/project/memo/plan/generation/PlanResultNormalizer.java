@@ -606,8 +606,13 @@ public final class PlanResultNormalizer {
         return desc;
     }
 
-    /** description의 "완료:" 뒤를 완료 기준으로 나눈다. doneCriteria가 따로 오면 그것이 우선이다. */
-    static String[] splitDoneCriteria(String description, String doneCriteria) {
+    /**
+     * description의 "완료:" 뒤를 완료 기준으로 나눈다. doneCriteria가 따로 오면 그것이 우선이다.
+     * 상담의 [지금 같이 하는 항목] 블록도 저장된 설명에서 할 일만 떼어 낼 때 이것을 쓴다(그래서 public).
+     *
+     * @return [0] 완료 기준 꼬리를 뗀 설명(없으면 null), [1] 완료 기준(없으면 null)
+     */
+    public static String[] splitDoneCriteria(String description, String doneCriteria) {
         String done = blankToNull(doneCriteria);
         String desc = blankToNull(description);
         if (done == null && desc != null) {

@@ -393,6 +393,10 @@ public class AiConversationService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.jungwoo.project.memo.ai.photo.AiMessagePhotoMapper messagePhotoMapper;
 
+    /** [지금 같이 하는 항목] 블록. 단위 테스트처럼 없을 수 있다 — 없으면 블록 없이 예전처럼 답한다. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private FocusExecutionItemContext focusExecutionItemContext;
+
     static final String ASSUMED_INTENSITY_NOTE =
             " (강도는 '적당히'로 잡아요. 쓸 수 있는 시간을 말해 줬다면 그 시간이 우선이에요.)";
 
@@ -567,7 +571,17 @@ public class AiConversationService {
         com.jungwoo.project.memo.ai.state.ProjectStateService.Rendered projectState = java.util.Objects.requireNonNullElse(
                 aiWorkspaceContextBuilder.projectStateBlock(conversation, userId, request.getRequestedAction()),
                 com.jungwoo.project.memo.ai.state.ProjectStateService.Rendered.EMPTY);
-        String workspaceBlock = projectState.text().isEmpty() ? screenBlock : screenBlock + "\n" + projectState.text();
+        String stateBlock = projectState.text().isEmpty() ? screenBlock : screenBlock + "\n" + projectState.text();
+        /*
+         * 같이 공부 중인 항목(요청의 focusExecutionItemId). 일반 상담 턴(AUTO)에만 싣는다 — 버튼 턴(CREATE_PROPOSAL)은 앞선 대화로
+         * 이미 정해진 요청이라 지금 하는 항목을 다시 볼 일이 없다. 화면 상태의 잘림(3,500자)과 따로 붙이고, 길이는 아래 fixedChars에서
+         * 화면 상태와 함께 예산에서 빠진다. 도구 단계 컨텍스트와 답변 프롬프트 양쪽에 workspaceBlock으로 실린다.
+         */
+        String focusBlock = request.getRequestedAction() == RequestedAction.AUTO && focusExecutionItemContext != null
+                ? focusExecutionItemContext.block(conversation, userId, request.getFocusExecutionItemId(),
+                        requestMoment.toLocalDateTime())
+                : "";
+        String workspaceBlock = focusBlock.isEmpty() ? stateBlock : stateBlock + "\n" + focusBlock;
         java.util.Set<Long> shownState = new java.util.HashSet<>(projectState.contextIds());
 
         /*

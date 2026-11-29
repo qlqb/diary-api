@@ -72,9 +72,7 @@ public class ExecutionWorkspaceService {
         if (origin == null) {
             guidanceState = "NO_ORIGIN";
         } else {
-            AiProposal proposal = aiProposalMapper.findByIdAndUserId(origin.getProposalId(), userId);
-            start = startSourceResolver.resolve(userId, provenanceCodec.evidenceFromJson(origin.getEvidenceJson()),
-                    proposal == null ? null : provenanceCodec.fromJson(proposal.getPlanProvenanceJson()));
+            start = startSourceOf(userId, origin);
             guidance = detailService.forExecutionItem(userId, executionItemId, false);
             guidanceState = guidance.isAvailable() ? (guidance.isStale() ? "STALE" : "CURRENT")
                     : guidance.isCanGenerate() ? "NOT_YET" : "NO_SOURCE";
@@ -99,6 +97,31 @@ public class ExecutionWorkspaceService {
                 guidance,
                 startHelpService.latest(userId, executionItemId),
                 records(userId, item));
+    }
+
+    /**
+     * 상담 턴이 [지금 같이 하는 항목]을 컨텍스트에 실을 때 쓰는 가벼운 조회. {@link #get}과 같은 값(완료 기준·프로젝트·단원·
+     * 시작 자료)을 같은 방식으로 읽되, 단계 안내·시작 도움·기록은 읽지 않는다 — 턴마다 부르는 자리라 필요한 것만 읽는다.
+     * 모델을 부르지 않고 아무것도 쓰지 않는다.
+     *
+     * @param item 호출부가 사용자 소유를 이미 확인하고 읽은 행(findByIdAndUserId)
+     */
+    @Transactional(readOnly = true)
+    public StudyFocus studyFocus(Long userId, ExecutionItem item) {
+        AiProposalItem origin = detailService.originOf(userId, item.getExecutionItemId());
+        String doneCriteria = origin == null ? null : trim(str(readPayload(origin).get("doneCriteria")));
+        StartSource start = origin == null ? null : startSourceOf(userId, origin);
+        Course course = item.getCourseId() == null ? null : courseMapper.findByIdAndUserId(item.getCourseId(), userId);
+        CourseTopic topic = item.getTopicId() == null ? null : topicMapper.findByIdAndUserId(item.getTopicId(), userId);
+        return new StudyFocus(doneCriteria, course == null ? null : course.getTitle(),
+                topic == null ? null : topic.getTitle(), start);
+    }
+
+    /** 이 항목을 만든 제안 항목이 인용한 자료 구간 중 시작 자리(없으면 null). */
+    private StartSource startSourceOf(Long userId, AiProposalItem origin) {
+        AiProposal proposal = aiProposalMapper.findByIdAndUserId(origin.getProposalId(), userId);
+        return startSourceResolver.resolve(userId, provenanceCodec.evidenceFromJson(origin.getEvidenceJson()),
+                proposal == null ? null : provenanceCodec.fromJson(proposal.getPlanProvenanceJson()));
     }
 
     /** 이 활동의 기록. 부분 수행으로 이어진 앞 조각의 기록도 함께 — 같은 활동이다. */
@@ -145,6 +168,15 @@ public class ExecutionWorkspaceService {
 
     private static String trim(String value) {
         return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /**
+     * 상담 컨텍스트용 요약({@link #studyFocus}).
+     *
+     * @param doneCriteria 계획이 정한 완료 기준. 직접 만든 항목이면 null
+     * @param startSource  계획이 인용한 자료 구간 중 시작 자리. 인용이 없으면 null
+     */
+    public record StudyFocus(String doneCriteria, String courseTitle, String topicTitle, StartSource startSource) {
     }
 
     /**

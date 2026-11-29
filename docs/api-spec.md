@@ -757,6 +757,7 @@ briefId, briefVersion            // 그때 읽은 상담 합의
 
 - 요청: `requestedAction`에 `PLAN_NOW` 추가. `answer: {questionId, choiceIds[], skipped}` — `message`가 비면 서버가 **저장된 질문의
   선택지 라벨**로 사용자 발화를 만든다(그 질문의 선택지가 아니면 400). `skipped=true`면 "이 질문은 건너뛸게요."
+- 요청 `focusExecutionItemId`(선택): 같이 공부 중인 실행 항목 id. AUTO 턴에서 서버가 그 항목의 할 일·완료 기준·시작 자료 위치를 컨텍스트에 싣는다. 내 항목이 아니거나, 지웠거나, 프로젝트 대화인데 그 프로젝트 항목이 아니면 오류 없이 무시한다. 응답은 달라지지 않는다.
 - 응답(`message.completed` payload, 그리고 `GET …/messages`의 ASSISTANT 메시지): `consult`
   ```json
   { "question": { "id": "q-<assistantMessageId>", "text": "…", "why": null,

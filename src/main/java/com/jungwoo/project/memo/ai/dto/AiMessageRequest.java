@@ -29,6 +29,13 @@ public class AiMessageRequest {
 
     private Long focusId;
 
+    /**
+     * 같이 공부 중인 실행 항목(execution_items). 화면의 "같이 공부" 작업 공간이 지금 하고 있는 항목을 실어 보낸다. 선택값이다.
+     * 일반 상담 턴(AUTO)에서 서버가 그 항목의 할 일·완료 기준·시작 자료 위치를 컨텍스트에 한 블록으로 더한다. 없거나 쓸 수
+     * 없으면(남의 항목·지운 항목·대화의 프로젝트와 다른 항목) 오류 없이 조용히 무시한다. 위의 focusId와는 다른 칸이다.
+     */
+    private Long focusExecutionItemId;
+
     @Builder.Default
     private RequestedAction requestedAction = RequestedAction.AUTO;
 

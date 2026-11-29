@@ -912,6 +912,61 @@ class AiConversationServiceTest {
         assertThat(responseTypeCaptor.getValue()).isEqualTo(AiResponseType.CHAT);
     }
 
+    // ===== 같이 공부 중인 항목(focusExecutionItemId) =====
+
+    @Test
+    void auto_focusExecutionItemId_addsFocusBlockToUserPrompt() {
+        FocusExecutionItemContext focusContext = org.mockito.Mockito.mock(FocusExecutionItemContext.class);
+        ReflectionTestUtils.setField(service, "focusExecutionItemContext", focusContext);
+        when(focusContext.block(any(), eq(USER_ID), eq(812L), any()))
+                .thenReturn("[지금 같이 하는 항목] 설명\n- #812 스택 연습문제 풀이\n");
+        when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
+        String raw = "그 문제부터 같이 볼게요.\n<<<AI_STRUCTURED>>>\n{\"decision\":\"CHAT\",\"proposalItems\":[]}";
+        when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(206L), null, List.of(), List.of()));
+
+        AiMessageRequest request = request("이 문제 모르겠어", "k-focus-1");
+        request.setFocusExecutionItemId(812L);
+        RecordingSink sink = new RecordingSink();
+        Disposable d = service.streamAndComplete(preparedTurn(), request, sink);
+        awaitTerminal(sink, d);
+
+        ArgumentCaptor<String> userPromptCaptor = ArgumentCaptor.forClass(String.class);
+        verify(aiConsultationClient, times(1)).streamTurn(any(), userPromptCaptor.capture(), any(), any());
+        String userPrompt = userPromptCaptor.getValue();
+        assertThat(countOccurrences(userPrompt, "[지금 같이 하는 항목]")).isEqualTo(1);
+        // 화면 상태 쪽에 실린다 — 요청 모드와 사용자 원문보다 앞이다.
+        assertThat(userPrompt.indexOf("[지금 같이 하는 항목]")).isLessThan(userPrompt.indexOf("[요청 모드]"));
+        assertThat(sink.errorCode).isNull();
+    }
+
+    @Test
+    void createProposal_focusExecutionItemId_isIgnored() {
+        // 버튼 턴은 앞선 대화로 이미 정해진 요청이다. 요청에 항목 id가 실려 와도 블록을 만들지 않는다.
+        FocusExecutionItemContext focusContext = org.mockito.Mockito.mock(FocusExecutionItemContext.class);
+        ReflectionTestUtils.setField(service, "focusExecutionItemContext", focusContext);
+        when(contextSnapshotService.buildContextBlock(any(), any(), any(), anyInt(), any())).thenReturn("");
+        String raw = "한 조각을 잡아봤어.\n<<<AI_STRUCTURED>>>\n"
+                + "{\"decision\":\"PROPOSAL_READY\",\"clarifyingQuestion\":null,\"missingInformation\":[],"
+                + "\"proposalItems\":[{\"title\":\"교재 6장 읽기\",\"description\":null,\"expectedMinutes\":30,"
+                + "\"priority\":\"SHOULD\",\"placementType\":\"DATE_ONLY\",\"startTime\":null,\"endTime\":null}],"
+                + "\"unavailableWindows\":[]}";
+        when(aiConsultationClient.streamTurn(any(), any(), any(), any())).thenReturn(Flux.just(chatResponse(raw)));
+        AiProposalResponse proposalResponse = AiProposalResponse.builder().proposalId(911L).items(List.of()).build();
+        when(aiTurnLifecycleService.completeTurnSuccess(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AiTurnLifecycleService.TurnCompletionResult(assistantMessage(207L), proposalResponse, List.of(), List.of()));
+
+        AiMessageRequest request = createProposalRequest("cp-focus");
+        request.setFocusExecutionItemId(812L);
+        RecordingSink sink = new RecordingSink();
+        Disposable d = service.streamAndComplete(preparedTurn(), request, sink);
+        awaitTerminal(sink, d);
+
+        assertThat(sink.errorCode).isNull();
+        verifyNoInteractions(focusContext);
+    }
+
     // ===== CREATE_PROPOSAL 상태 전이/응답 계약 =====
 
     @Test

@@ -8746,6 +8746,9 @@ components:
         focusId:
           type: integer
           format: int64
+        focusExecutionItemId:
+          type: integer
+          format: int64
         requestedAction:
           type: string
           enum:

@@ -1051,7 +1051,8 @@ public class AiWorkspaceContextBuilder {
         return renderExecutionLine(item, projectTitles, null);
     }
 
-    private String renderExecutionLine(ExecutionItem item, Map<Long, String> projectTitles, LocalDateTime now) {
+    /** static인 이유: [지금 같이 하는 항목] 블록(FocusExecutionItemContext)도 같은 줄 모양으로 항목을 적는다. */
+    static String renderExecutionLine(ExecutionItem item, Map<Long, String> projectTitles, LocalDateTime now) {
         StringBuilder line = new StringBuilder();
         line.append("- #").append(item.getExecutionItemId()).append(' ');
         if (item.getScheduledDate() != null) {

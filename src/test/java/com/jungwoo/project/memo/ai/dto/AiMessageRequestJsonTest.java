@@ -31,4 +31,16 @@ class AiMessageRequestJsonTest {
 
         assertThat(request.getAnswer().lookupRequested()).isTrue();
     }
+
+    @Test
+    void 같이_공부_중인_항목은_선택값이다() {
+        AiMessageRequest without = mapper.readValue("{\"message\":\"안녕\",\"idempotencyKey\":\"k\"}", AiMessageRequest.class);
+        AiMessageRequest with = mapper.readValue("{\"message\":\"이 문제 모르겠어\",\"idempotencyKey\":\"k\","
+                + "\"focusExecutionItemId\":812}", AiMessageRequest.class);
+
+        assertThat(without.getFocusExecutionItemId()).isNull();
+        assertThat(with.getFocusExecutionItemId()).isEqualTo(812L);
+        // 예전부터 있던 focusId와는 다른 칸이다.
+        assertThat(with.getFocusId()).isNull();
+    }
 }
