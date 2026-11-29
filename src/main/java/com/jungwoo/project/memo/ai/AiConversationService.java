@@ -677,7 +677,7 @@ public class AiConversationService {
             if (changeBundleService != null) {
                 for (com.jungwoo.project.memo.ai.change.ChangeBundleRows.Item item
                         : changeBundleService.pendingItems(userId, conversationId)) {
-                    ws.pending(item.getTargetKey(), item.getSummary());
+                    ws.pending(item.getTargetKey(), item.getSummary(), item.getBundleId());
                     pendingBlock.append("- ").append(item.getSummary())
                             .append(Boolean.TRUE.equals(item.getSelected()) ? "" : " (선택 안 됨)").append('\n');
                 }

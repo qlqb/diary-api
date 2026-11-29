@@ -64,6 +64,7 @@ public class ChangeBundleService {
                 throw new IllegalArgumentException("같은 대상의 변경이 둘이다: " + s.op().targetKey());
             }
         }
+        List<Long> replaced = closeReplaced(userId, conversationId, targets);
         LocalDate[] range = range(staged.stream().map(Staged::op).toList());
         ChangeBundleRows.Bundle bundle = ChangeBundleRows.Bundle.builder()
                 .userId(userId).conversationId(conversationId).sourceMessageId(sourceMessageId)
@@ -83,8 +84,40 @@ public class ChangeBundleService {
                     .selected(s.selected()).checkCode(ChangeCheck.OK)
                     .build());
         }
-        log.info("변경 묶음 저장: userId={}, bundleId={}, 항목={}", userId, bundle.getBundleId(), staged.size());
-        return view(userId, bundle.getBundleId());
+        log.info("변경 묶음 저장: userId={}, bundleId={}, 항목={}, 대체한 이전 묶음={}", userId, bundle.getBundleId(),
+                staged.size(), replaced);
+        return view(userId, bundle.getBundleId()).withReplaced(replaced);
+    }
+
+    /**
+     * 같은 대화의 적용 전 묶음 가운데 새 묶음과 대상이 겹치는 것을 닫는다 — 사용자가 같은 일정을 다시 잡아 달라고 한 것이므로 새 제안이
+     * 이전 제안을 대체한다. 한 대상에 적용 전 변경이 둘 남지 않는다(둘 다 적용하면 뒤의 것이 version 불일치로 거절된다).
+     * 묶음은 통째로 닫는다 — 겹치지 않는 나머지를 유지할지는 도구 단계에서 모델이 다시 제안해 정한다.
+     *
+     * @return 닫은 묶음 id(화면이 그 카드를 내린다)
+     */
+    private List<Long> closeReplaced(Long userId, Long conversationId, Set<String> targets) {
+        if (conversationId == null) {
+            return List.of();
+        }
+        List<Long> closed = new ArrayList<>();
+        for (ChangeBundleRows.Bundle b : mapper.findByConversation(conversationId, userId)) {
+            if (!ChangeBundleRows.PROPOSED.equals(b.getStatus())
+                    || mapper.findItems(b.getBundleId(), userId).stream().noneMatch(i -> targets.contains(i.getTargetKey()))) {
+                continue;
+            }
+            // 잠근 뒤 다시 본다 — 그 사이 사용자가 적용했거나 닫았으면 건드리지 않는다
+            ChangeBundleRows.Bundle locked = mapper.findBundleForUpdate(b.getBundleId(), userId);
+            if (locked == null || !ChangeBundleRows.PROPOSED.equals(locked.getStatus())) {
+                continue;
+            }
+            for (ChangeBundleRows.Item item : mapper.findItems(b.getBundleId(), userId)) {
+                mapper.resolveItem(item.getItemId(), b.getBundleId(), ChangeBundleRows.DISMISSED, null);
+            }
+            mapper.resolveBundle(b.getBundleId(), userId, ChangeBundleRows.DISMISSED, null, null, null);
+            closed.add(b.getBundleId());
+        }
+        return closed;
     }
 
     @Transactional(readOnly = true)

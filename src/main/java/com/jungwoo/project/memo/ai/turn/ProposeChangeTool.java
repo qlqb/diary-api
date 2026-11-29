@@ -89,20 +89,25 @@ public class ProposeChangeTool implements ConsultTool {
             out.put("message", "변경에 필요한 값이 모자란다(시작·끝 등)");
             return write(out);
         }
-        if (ws.isPending(check.op().targetKey())) {
-            out.put("result", ChangeCheck.CONFLICT);
-            out.put("message", "이전 턴에서 이미 제안돼 적용 전인 변경이 같은 대상에 있다 — 다시 제안하지 않는다. 계획은 그 변경을 가정해 만들 수 있다");
-            return write(out);
-        }
         if (ws.hasTarget(check.op().targetKey())) {
             out.put("result", ChangeCheck.CONFLICT);
             out.put("message", "같은 대상의 변경이 이미 제안 목록에 있다 — 바꾸려면 withdraw_change 후 다시 제안한다");
             return write(out);
         }
+        // 이전 턴에 제안돼 적용 전인 변경이 같은 대상에 있으면 막지 않는다 — 새 제안이 그 묶음을 대체한다(저장할 때 이전 묶음을 닫는다).
+        boolean replaces = ws.isPending(check.op().targetKey());
+        List<String> closedToo = replaces ? ws.closedAlongWith(check.op().targetKey()) : List.of();
         TurnWorkspace.Staged staged = ws.stage(check.op(), true, "PROPOSED", null, null);
         out.put("itemNo", staged.no());
         out.put("summary", summary);
         out.put("state", "제안됨(적용 전)");
+        if (replaces) {
+            out.put("replaces", "같은 대상의 이전 턴 제안을 이 제안으로 바꾼다");
+            if (!closedToo.isEmpty()) {
+                out.put("closedWithPrevious", closedToo);
+                out.put("closedNote", "이전 제안 묶음이 통째로 닫힌다 — 위 변경을 유지하려면 이번 턴에 다시 제안한다");
+            }
+        }
         List<Map<String, Object>> linked = new ArrayList<>();
         try {
             for (ChangeModule.LinkedChange l : module.linked(ws.userId(), check.op())) {

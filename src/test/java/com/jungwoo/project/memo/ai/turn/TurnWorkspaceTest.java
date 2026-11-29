@@ -35,6 +35,28 @@ class TurnWorkspaceTest {
         assertThat(ws.staged()).extracting(TurnWorkspace.Staged::no).containsExactly(second.no());
     }
 
+    /**
+     * 대화 2176(2026-11-29): 19:20까지로 6개를 옮기는 안이 적용 전인 채로 "새벽 3시까지로 늘려 다시 정리해줘"가 왔다. 같은 대상을 다시
+     * 제안하면 이전 묶음이 통째로 대체되고, 다른 묶음의 적용 전 변경은 그대로 남는다.
+     */
+    @Test
+    void 적용_전_대상을_다시_제안하면_그_묶음이_대체되고_다른_묶음은_남는다() {
+        TurnWorkspace ws = ws();
+        ws.pending("execution:1", "자료구조 → 17:40로 옮기기", 13L);
+        ws.pending("execution:2", "빅데이터 → 17:52로 옮기기", 13L);
+        ws.pending("routine:9", "근무 빼기", 12L);
+        assertThat(ws.pendingSummaries()).hasSize(3);
+        assertThat(ws.replacedSummaries()).isEmpty();
+
+        assertThat(ws.closedAlongWith("execution:1")).containsExactly("빅데이터 → 17:52로 옮기기");
+        ws.stage(op("execution:1"), true, "PROPOSED", null, null);
+
+        assertThat(ws.replacedSummaries()).containsExactly("자료구조 → 17:40로 옮기기", "빅데이터 → 17:52로 옮기기");
+        assertThat(ws.pendingSummaries()).containsExactly("근무 빼기");
+        // 같은 묶음의 나머지도 다시 제안하면 더 닫힐 것이 없다
+        assertThat(ws.closedAlongWith("execution:2")).isEmpty();
+    }
+
     @Test
     void 도구_결과는_상한까지만_남기고_잘렸다고_표시한다() {
         TurnWorkspace ws = ws();

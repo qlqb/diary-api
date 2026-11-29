@@ -185,6 +185,35 @@ class ChangeBundleApplyDbTest {
         assertThat(hasShift(occurrenceService.expand(USER, DAY, DAY.plusDays(1)), shift, DAY.plusDays(1))).isTrue();
     }
 
+    /**
+     * 대화 2176(2026-11-29): 같은 일정을 다시 잡아 달라고 하면 새 묶음이 이전 적용 전 묶음을 대체한다. 한 대상에 적용 전 변경이 둘 남지
+     * 않고, 대상이 겹치지 않는 묶음과 다른 대화의 묶음은 그대로다.
+     */
+    @Test
+    void 같은_대상을_다시_제안한_묶음은_같은_대화의_이전_적용_전_묶음을_닫는다() {
+        Long shift = routine(USER, "근무", LocalTime.of(9, 0), LocalTime.of(12, 0));
+        ChangeOp skip = checked(new RoutineChangeModule.SkipOccurrence(shift, DAY, null, null, null, null));
+        ChangeOp next = checked(new RoutineChangeModule.SkipOccurrence(shift, DAY.plusDays(1), null, null, null, null));
+        ChangeBundleView first = bundle(item(skip), item(next));
+        ChangeBundleView elsewhere = bundles.create(USER, CONVERSATION + 1, 1L, List.of(item(skip)));
+        assertThat(first.replacedBundleIds()).isNull();
+
+        ChangeBundleView second = bundle(item(skip));
+
+        assertThat(second.replacedBundleIds()).containsExactly(first.bundleId());
+        ChangeBundleView closed = bundles.view(USER, first.bundleId());
+        assertThat(closed.status()).isEqualTo("DISMISSED");
+        assertThat(closed.items()).allMatch(i -> "DISMISSED".equals(i.status()));
+        assertThat(bundles.view(USER, elsewhere.bundleId()).status()).isEqualTo("PROPOSED");
+        assertThat(bundles.pendingItems(USER, CONVERSATION)).extracting(ChangeBundleRows.Item::getBundleId)
+                .containsOnly(second.bundleId());
+
+        // 대상이 겹치지 않으면 이전 묶음을 닫지 않는다
+        ChangeBundleView third = bundle(item(next));
+        assertThat(third.replacedBundleIds()).isNull();
+        assertThat(bundles.view(USER, second.bundleId()).status()).isEqualTo("PROPOSED");
+    }
+
     @Test
     void 검토_뒤_그_범위에_새_약속이_생기면_STALE이고_다시_검토하면_적용된다() {
         Long shift = routine(USER, "근무", LocalTime.of(17, 0), LocalTime.of(22, 0));

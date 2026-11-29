@@ -293,7 +293,8 @@ public class ExecutionChangeModule implements ChangeModule {
                 "EXECUTION_RESUME", "{executionItemId} - 보류를 풀기",
                 "EXECUTION_HOLD", "{executionItemId} - 보류(삭제 아님)",
                 "EXECUTION_UNSCHEDULE", "{executionItemId, planningStartDate?, planningEndDate?} - 할 일로는 두고 날짜/시각만 떼기",
-                "EXECUTION_MOVE", "{executionItemId, toDate, startTime?, endTime?} - 다른 날/시각으로 옮기기",
+                "EXECUTION_MOVE", "{executionItemId, toDate, startTime?, endTime?} - 다른 날/시각으로 옮기기"
+                        + "(자정 뒤 새벽 칸은 toDate를 그 새벽의 날짜로, 자정에 끝나면 endTime 00:00)",
                 "EXECUTION_REDUCE", "{executionItemId, expectedMinutes?, reducedTitle?} - 분량 줄이기",
                 "EXECUTION_CREATE", "{title, scheduledDate, scheduledStartAt?, scheduledEndAt?, expectedMinutes?, courseId?} - 할 일 하나 만들기");
     }
