@@ -51,7 +51,7 @@
 | 서버 코드 (`src/main/java`) | Java 776개 파일, 103,254줄 |
 | 테스트 코드 (`src/test/java`) | Java 227개 파일, 56,507줄, `@Test`·`@ParameterizedTest` 2,049개 |
 | SQL | MyBatis 매퍼 XML 62개(7,525줄), 마이그레이션 SQL 48개 |
-| API | `@RestController` 45개, 메서드 매핑 209개 |
+| API | 컨트롤러 44개, 메서드 매핑 209개 |
 | DB | 표 79개(`memo_test` 스키마) |
 | 커밋 | 351개(병합 제외 329개), 그중 Claude 공동 작성 표기 275개 |
 | 화면(별도 저장소 [diary-ui](https://github.com/qlqb/diary-ui)) | `src`의 JS·JSX·CSS 60,235줄 |
