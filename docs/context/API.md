@@ -3,7 +3,7 @@
 컨트롤러 매핑 애너테이션에서 기계 추출했다. 1행 = 1엔드포인트, 클래스 레벨 `@RequestMapping` prefix는 경로에 합성했다.
 요청·응답 본문은 싣지 않는다 — 필요하면 `docs/api-spec.md`(변경 이력형 상세)·`docs/openapi.yaml`·해당 컨트롤러를 첨부한다.
 
-- 컨트롤러 42개 · 엔드포인트 **203** · 클래스 prefix 27 · 매핑 애너테이션 합계 230
+- 컨트롤러 44개 · 엔드포인트 **209** · 클래스 prefix 28 · 매핑 애너테이션 합계 237
 - 대조: `scripts/check-context-layer.sh` (엔드포인트 행 + 클래스 prefix = 애너테이션 수)
 - 인증: `/api/auth/**` 외 전부 JWT 인증 필요(stateless, `common/config/SecurityConfig`).
 - 패키지 경로는 `src/main/java/com/jungwoo/project/memo/` 기준.
@@ -50,6 +50,9 @@
 - POST /api/ai/change-bundles/{bundleId}/refresh — 변경 묶음을 현재 상태로 다시 계산
 - POST /api/ai/change-bundles/{bundleId}/apply — 변경 묶음 적용
 - POST /api/ai/change-bundles/{bundleId}/dismiss — 변경 묶음 버리기
+
+**OpeningQuestionController** `ai/consult/`
+- GET /api/ai/consult/opening-questions — 계획 상담 첫머리 질문(일정 겹침·가까운 마감·쓸 시간, 최대 3개 — 2026-11-20)
 
 **ConsultPhotoController** `ai/photo/`
 - POST /api/ai/conversations/{conversationId}/photos — 상담 교재 사진 업로드(multipart, uploadKey 멱등)
@@ -155,6 +158,9 @@
 - POST /api/execution-items — 실행 항목 직접 생성
 - DELETE /api/execution-items/{executionItemId} — 실행 항목 삭제(soft, version 대조)
 - POST /api/execution-items/{executionItemId}/restore — 삭제 되돌리기(Ctrl+Z)
+
+**SlotHistoryController** `execution/` · prefix `/api/execution-items`
+- POST /api/execution-items/slot-history — 이 과목을 이 자리(요일·시간대)에 놓으면 지난 4주 같은 자리에서 실제로 얼마나 했나(자리 기록 — 2026-11-20)
 
 
 ## learning
