@@ -1,4 +1,4 @@
-package com.jungwoo.project.memo.diary.contorller;
+package com.jungwoo.project.memo.diary.controller;
 
 import com.jungwoo.project.memo.common.exception.NotFoundException;
 import com.jungwoo.project.memo.diary.DiaryController;
