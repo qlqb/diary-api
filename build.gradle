@@ -37,14 +37,11 @@ dependencies {
     // 계획 자료 선택의 입력 토큰 추정(o200k_base). Spring AI가 이미 같은 버전을 끌어오지만, 직접 쓰므로 명시한다.
     implementation 'com.knuddels:jtokkit:1.1.0'
 
-    implementation 'org.springframework.boot:spring-boot-h2console'
     implementation 'org.springframework.boot:spring-boot-starter-security'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
-    implementation 'org.springframework.boot:spring-boot-starter-thymeleaf'
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.mybatis.spring.boot:mybatis-spring-boot-starter:4.0.0'
     implementation 'io.jsonwebtoken:jjwt-api:0.12.3'
-    implementation 'org.thymeleaf.extras:thymeleaf-extras-springsecurity6'
     // Timefold는 Spring Boot 4용 공식 스타터가 아직 없어 core만 쓴다. Solver는 사용자 요청 시
     // 짧게(초 단위 termination) 동기 실행하는 용도로만 쓰고, 상시 SolverManager/데몬으로
     // 구동하지 않는다 — scheduling.solver.SchedulingSolverService 참고.
@@ -71,7 +68,6 @@ dependencies {
     runtimeOnly 'com.mysql:mysql-connector-j'
     annotationProcessor 'org.projectlombok:lombok'
     testImplementation 'org.springframework.boot:spring-boot-starter-security-test'
-    testImplementation 'org.springframework.boot:spring-boot-starter-thymeleaf-test'
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
     testImplementation 'org.mybatis.spring.boot:mybatis-spring-boot-starter-test:4.0.0'
     // Timefold 2.x부터 ConstraintVerifier가 timefold-solver-core 안으로 들어왔다
