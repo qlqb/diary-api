@@ -1,0 +1,203 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<!--
+    백그라운드 기억 정리(설계 22번 §11). 시각 비교는 모두 DB 시각(NOW()·CURDATE())으로 한다.
+    정리 대상 = 살아 있는 상담 자동 저장 기억 중 과목 사실이 아닌 것으로, 정리가 마지막으로 본 판과 지금 판이 다른 것.
+-->
+<mapper namespace="com.jungwoo.project.memo.ai.MemoryCleanupMapper">
+
+    <resultMap id="runMap" type="com.jungwoo.project.memo.ai.domain.MemoryCleanupRun">
+        <id     property="runId"          column="run_id"/>
+        <result property="userId"         column="user_id"/>
+        <result property="status"         column="status"/>
+        <result property="leaseOwner"     column="lease_owner"/>
+        <result property="leaseUntil"     column="lease_until"/>
+        <result property="leaseToken"     column="lease_token"/>
+        <result property="candidateCount" column="candidate_count"/>
+        <result property="referenceCount" column="reference_count"/>
+        <result property="changeCount"    column="change_count"/>
+        <result property="decisionsJson"  column="decisions_json"/>
+        <result property="model"          column="model"/>
+        <result property="errorCode"      column="error_code"/>
+        <result property="errorMessage"   column="error_message"/>
+        <result property="startedAt"      column="started_at"/>
+        <result property="finishedAt"     column="finished_at"/>
+        <result property="createdAt"      column="created_at"/>
+        <result property="updatedAt"      column="updated_at"/>
+        <result property="leaseAlive"     column="lease_alive" javaType="java.lang.Boolean"/>
+    </resultMap>
+
+    <resultMap id="sourceLineMap" type="com.jungwoo.project.memo.ai.MemoryCleanupMapper$SourceLine">
+        <constructor>
+            <arg column="message_id" javaType="java.lang.Long"/>
+            <arg column="role" javaType="java.lang.String"/>
+            <arg column="content" javaType="java.lang.String"/>
+            <arg column="created_at" javaType="java.time.LocalDateTime"/>
+        </constructor>
+    </resultMap>
+
+    <!-- 정리할 수 있는 기억: 살아 있는 상담 자동 저장, 과목 사실(진도·시험 범위·막힘·해결)이 아닌 것. -->
+    <sql id="cleanable">
+        uc.status IN ('ACTIVE', 'STALE')
+        AND uc.source_type = 'CONSULT_AUTO'
+        AND (uc.fact_kind IS NULL OR uc.fact_kind NOT IN ('PROGRESS', 'EXAM_SCOPE', 'DIFFICULTY', 'RESOLVED'))
+    </sql>
+
+    <!-- 정리가 아직 보지 않은 판(새 기억은 NULL). -->
+    <sql id="unchecked">
+        (uc.cleanup_checked_version IS NULL OR uc.cleanup_checked_version &lt;&gt; uc.version)
+    </sql>
+
+    <select id="findDueUsers" resultType="long">
+        SELECT uc.user_id
+        FROM user_contexts uc
+        WHERE <include refid="cleanable"/>
+          AND <include refid="unchecked"/>
+          AND NOT EXISTS (
+              SELECT 1 FROM memory_cleanup_runs r
+              WHERE r.user_id = uc.user_id
+                AND (r.status = 'RUNNING'
+                     OR (r.status = 'FAILED' AND r.finished_at &gt; NOW() - INTERVAL #{failureBackoffMinutes} MINUTE))
+          )
+          AND (SELECT COUNT(*) FROM memory_cleanup_runs r2
+               WHERE r2.user_id = uc.user_id AND r2.started_at &gt;= CURDATE()) &lt; #{dailyLimit}
+        GROUP BY uc.user_id
+        HAVING MAX(uc.updated_at) &lt;= NOW() - INTERVAL #{quietMinutes} MINUTE
+        ORDER BY MIN(uc.updated_at) ASC, uc.user_id ASC
+        LIMIT #{limit}
+    </select>
+
+    <select id="countOpenRuns" resultType="int">
+        SELECT COUNT(*) FROM memory_cleanup_runs
+        WHERE user_id = #{userId} AND status = 'RUNNING'
+    </select>
+
+    <select id="countRecentFailures" resultType="int">
+        SELECT COUNT(*) FROM memory_cleanup_runs
+        WHERE user_id = #{userId} AND status = 'FAILED'
+          AND finished_at &gt; NOW() - INTERVAL #{minutes} MINUTE
+    </select>
+
+    <select id="countRunsToday" resultType="int">
+        SELECT COUNT(*) FROM memory_cleanup_runs
+        WHERE user_id = #{userId} AND started_at &gt;= CURDATE()
+    </select>
+
+    <select id="countRecentlyChangedTargets" resultType="int">
+        SELECT COUNT(*) FROM user_contexts uc
+        WHERE uc.user_id = #{userId}
+          AND <include refid="cleanable"/>
+          AND <include refid="unchecked"/>
+          AND uc.updated_at &gt; NOW() - INTERVAL #{quietMinutes} MINUTE
+    </select>
+
+    <select id="findTargets" resultMap="com.jungwoo.project.memo.ai.UserContextMapper.userContextResultMap">
+        SELECT uc.*
+        FROM user_contexts uc
+        WHERE uc.user_id = #{userId}
+          AND <include refid="cleanable"/>
+          AND <include refid="unchecked"/>
+        ORDER BY uc.context_id ASC
+        LIMIT #{limit}
+    </select>
+
+    <select id="findReferences" resultMap="com.jungwoo.project.memo.ai.UserContextMapper.userContextResultMap">
+        SELECT uc.*
+        FROM user_contexts uc
+        WHERE uc.user_id = #{userId}
+          AND <include refid="cleanable"/>
+          <if test="excludeIds != null and excludeIds.size() > 0">
+          AND uc.context_id NOT IN
+              <foreach collection="excludeIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+          </if>
+        ORDER BY COALESCE(uc.said_at, uc.created_at) DESC, uc.context_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <insert id="insertRun" useGeneratedKeys="true" keyProperty="run.runId" keyColumn="run_id">
+        INSERT INTO memory_cleanup_runs (
+            user_id, status, lease_owner, lease_until, lease_token, candidate_count, reference_count, model
+        ) VALUES (
+            #{run.userId}, 'RUNNING', #{run.leaseOwner}, NOW() + INTERVAL #{leaseSeconds} SECOND, 0,
+            #{run.candidateCount}, #{run.referenceCount}, #{run.model}
+        )
+    </insert>
+
+    <select id="lockRun" resultMap="runMap">
+        SELECT r.*, (r.lease_until IS NOT NULL AND r.lease_until &gt; NOW()) AS lease_alive
+        FROM memory_cleanup_runs r
+        WHERE r.run_id = #{runId} AND r.user_id = #{userId}
+        FOR UPDATE
+    </select>
+
+    <update id="finishRun">
+        UPDATE memory_cleanup_runs
+        SET status         = #{status},
+            change_count   = #{changeCount},
+            decisions_json = #{decisionsJson},
+            error_code     = #{errorCode},
+            error_message  = #{errorMessage},
+            finished_at    = NOW(),
+            lease_until    = NULL
+        WHERE run_id = #{runId}
+          AND user_id = #{userId}
+          AND status = 'RUNNING'
+          AND lease_token = #{leaseToken}
+    </update>
+
+    <!-- 서버가 멈춰 임대가 지난 실행: 실패로 닫고 토큰을 올린다(늦게 돌아온 작업자의 결과는 버려진다). -->
+    <update id="expireLeases">
+        UPDATE memory_cleanup_runs
+        SET status        = 'FAILED',
+            error_code    = 'LEASE_EXPIRED',
+            error_message = '임대 기한이 지나 닫았다',
+            finished_at   = NOW(),
+            lease_token   = lease_token + 1,
+            lease_until   = NULL
+        WHERE status = 'RUNNING'
+          AND lease_until &lt; NOW()
+    </update>
+
+    <select id="findRun" resultMap="runMap">
+        SELECT r.*, NULL AS lease_alive
+        FROM memory_cleanup_runs r
+        WHERE r.run_id = #{runId} AND r.user_id = #{userId}
+    </select>
+
+    <select id="findRecentRuns" resultMap="runMap">
+        SELECT r.*, NULL AS lease_alive
+        FROM memory_cleanup_runs r
+        WHERE r.user_id = #{userId}
+        ORDER BY r.run_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <!-- 출처 대화 한 조각: 그 메시지와 같은 대화의 앞 before개·뒤 after개. 남의 메시지는 나오지 않는다. -->
+    <select id="findMessagesAround" resultMap="sourceLineMap">
+        <bind name="upTo" value="before + 1"/>
+        SELECT around.message_id, around.role, around.content, around.created_at
+        FROM (
+            (SELECT m.message_id, m.role, m.content, m.created_at
+             FROM ai_messages m
+             JOIN ai_messages s ON s.message_id = #{messageId} AND s.user_id = #{userId}
+             WHERE m.user_id = #{userId}
+               AND m.conversation_id = s.conversation_id
+               AND m.message_id &lt;= #{messageId}
+             ORDER BY m.message_id DESC
+             LIMIT #{upTo})
+            UNION ALL
+            (SELECT m.message_id, m.role, m.content, m.created_at
+             FROM ai_messages m
+             JOIN ai_messages s ON s.message_id = #{messageId} AND s.user_id = #{userId}
+             WHERE m.user_id = #{userId}
+               AND m.conversation_id = s.conversation_id
+               AND m.message_id &gt; #{messageId}
+             ORDER BY m.message_id ASC
+             LIMIT #{after})
+        ) around
+        ORDER BY around.message_id ASC
+    </select>
+
+</mapper>

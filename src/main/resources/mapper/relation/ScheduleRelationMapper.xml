@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<!-- 항목과 일정의 앞뒤 관계(설계 23번). 대상은 가리키고, 시각은 스냅숏으로만 둔다 — 확인할 때는 대상을 다시 읽는다. -->
+<mapper namespace="com.jungwoo.project.memo.relation.ScheduleRelationMapper">
+
+    <resultMap id="relationResultMap" type="com.jungwoo.project.memo.relation.domain.ScheduleRelation">
+        <id     property="relationId"            column="relation_id"/>
+        <result property="userId"                column="user_id"/>
+        <result property="executionItemId"       column="execution_item_id"/>
+        <result property="kind"                  column="kind"/>
+        <result property="targetType"            column="target_type"/>
+        <result property="targetKey"             column="target_key"/>
+        <result property="targetRoutineId"       column="target_routine_id"/>
+        <result property="targetSourceDate"      column="target_source_date"/>
+        <result property="targetCommitmentId"    column="target_commitment_id"/>
+        <result property="targetAssignmentId"    column="target_assignment_id"/>
+        <result property="targetExecutionItemId" column="target_execution_item_id"/>
+        <result property="targetStartAt"         column="target_start_at"/>
+        <result property="targetEndAt"           column="target_end_at"/>
+        <result property="targetTitle"           column="target_title"/>
+        <result property="label"                 column="label"/>
+        <result property="basis"                 column="basis"/>
+        <result property="planVersionId"         column="plan_version_id"/>
+        <result property="acknowledgedBoundAt"   column="acknowledged_bound_at"/>
+        <result property="acknowledgedAt"        column="acknowledged_at"/>
+        <result property="createdAt"             column="created_at"/>
+        <result property="updatedAt"             column="updated_at"/>
+    </resultMap>
+
+    <insert id="insertIgnore" useGeneratedKeys="true" keyProperty="relationId">
+        INSERT IGNORE INTO schedule_relations (
+            user_id, execution_item_id, kind, target_type, target_key,
+            target_routine_id, target_source_date, target_commitment_id, target_assignment_id, target_execution_item_id,
+            target_start_at, target_end_at, target_title, label, basis, plan_version_id
+        ) VALUES (
+            #{userId}, #{executionItemId}, #{kind}, #{targetType}, #{targetKey},
+            #{targetRoutineId}, #{targetSourceDate}, #{targetCommitmentId}, #{targetAssignmentId}, #{targetExecutionItemId},
+            #{targetStartAt}, #{targetEndAt}, #{targetTitle}, #{label}, #{basis}, #{planVersionId}
+        )
+    </insert>
+
+    <select id="findByItemIds" resultMap="relationResultMap">
+        SELECT * FROM schedule_relations
+        WHERE user_id = #{userId}
+          AND execution_item_id IN
+          <foreach collection="itemIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY execution_item_id, relation_id
+    </select>
+
+    <!-- [그대로 두기](3단계): 그 관계와 그때의 경계를 적는다. 사용자·항목이 맞을 때만. -->
+    <update id="acknowledge">
+        UPDATE schedule_relations
+        SET acknowledged_bound_at = #{boundAt},
+            acknowledged_at       = #{acknowledgedAt}
+        WHERE relation_id = #{relationId}
+          AND user_id = #{userId}
+          AND execution_item_id = #{executionItemId}
+    </update>
+
+    <!-- 남은 분량 복사: 칼럼을 나열한다 — 알고 둠(acknowledged_*)은 새 조각에 따라가지 않는다(처음 어길 때 다시 알린다). -->
+    <insert id="copyToItem">
+        INSERT IGNORE INTO schedule_relations (
+            user_id, execution_item_id, kind, target_type, target_key,
+            target_routine_id, target_source_date, target_commitment_id, target_assignment_id, target_execution_item_id,
+            target_start_at, target_end_at, target_title, label, basis, plan_version_id
+        )
+        SELECT user_id, #{toItemId}, kind, target_type, target_key,
+               target_routine_id, target_source_date, target_commitment_id, target_assignment_id, target_execution_item_id,
+               target_start_at, target_end_at, target_title, label, basis, plan_version_id
+        FROM schedule_relations
+        WHERE user_id = #{userId} AND execution_item_id = #{fromItemId}
+    </insert>
+</mapper>

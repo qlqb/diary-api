@@ -1,129 +1,108 @@
-# diary-api
+# diary-api — 오늘조각 백엔드
 
-Spring Boot 기반 개인 메모/일기 API입니다. JWT 인증을 사용하며, 일기와 Todo를 사용자별로 관리합니다.
+오늘조각은 대학생이 시험과 과제까지 남은 공부를 계획하고 실행하도록 돕는 웹 앱입니다. 수업 시간표·아르바이트 일정·강의 자료·진도를 알려 주면 AI가 시험까지의 공부 계획 초안을 만들고, 사용자가 확인한 항목만 오늘 할 일과 주간 일정에 들어갑니다. 실제로 한 시간, 일부만 한 것, 미룬 것을 기록하면 다음 상담과 계획에 반영됩니다. 개인 프로젝트·자격증 준비도 같은 흐름으로 씁니다. 이 저장소는 그 서버(API)이고, 화면은 [diary-ui](https://github.com/qlqb/diary-ui)에 있습니다.
+
+| 오늘: 지금 할 일과 남은 오늘 | 일정: AI 계획 초안(점선)을 확정 전에 미리 보기 |
+|---|---|
+| ![오늘 탭](docs/images/today.png) | ![일정 탭의 계획 초안](docs/images/plan-draft.png) |
+
+스크린샷은 로컬 서버에서 가상 학생 데이터로 찍었습니다(2026-12-08). 오른쪽 그림의 점선 블록은 상담 패널에 시험 날짜·범위와 쓸 수 있는 시간을 말하고 계획을 요청한 뒤 AI가 만든 초안이고, 확정하기 전에는 일정에 저장되지 않습니다.
+
+## 핵심 흐름
+
+1. 자료를 올리고 AI와 상담한다. 시간표·진도·시험 범위는 말로 하거나 사진으로 보낸다.
+2. AI가 기간 계획 초안을 만든다. 상담에서 말한 범위와 시간이 초안에 어떻게 담겼는지 서버가 판정해 함께 보여 준다.
+3. 사용자가 확정한 항목만 실행 항목(`execution_items`)이 되어 오늘·일정에 놓인다.
+4. 완료·일부 수행·이동·보류를 기록한다.
+5. 기록과 상담에서 기억한 사실이 다음 상담과 계획의 입력이 된다.
+
+AI가 만든 계획·일정 변경은 사용자가 확정하거나 적용하기 전까지 실제 데이터를 바꾸지 않습니다.
+
+## 현재 상태
+
+- **배포하지 않았습니다.** 개발자 PC의 로컬 환경에서만 돕니다. CORS는 `localhost`만 허용합니다.
+- 화면의 여섯 탭(오늘·자료·프로젝트·계획·일정·기록)과 AI 상담 패널의 주 기능이 서버와 연결되어 동작합니다.
+- AI 기능은 OpenAI API 키가 있어야 동작합니다. 키가 없으면 서버는 뜨고 AI 호출만 `503 AI_NOT_CONFIGURED`를 돌려줍니다.
+- 일부만 된 것: 학습 이벤트는 1단계만 있습니다. 일기 API처럼 서버에만 있고 화면이 부르지 않는 엔드포인트가 약 40개 있습니다([docs/STATUS.md](docs/STATUS.md), 2026-11-26 조사).
+- DB 마이그레이션 도구가 없습니다. `docs/sql/`의 증분 SQL을 날짜 순으로 손으로 적용합니다. 빈 DB에서 전체 스키마를 한 번에 만드는 파일은 아직 없습니다.
+
+## 구조
+
+```mermaid
+flowchart LR
+    UI["diary-ui<br/>React + Vite"] -- "REST · JWT<br/>상담 응답은 SSE" --> C
+
+    subgraph API["diary-api (Spring Boot)"]
+        C["Controller"] --> S["Service<br/>상태 전이·검증"]
+        S --> M["MyBatis Mapper"]
+        S --> AI["Spring AI 클라이언트"]
+        S --> TF["Timefold<br/>주간 배치 미리보기"]
+        W["백그라운드 작업자<br/>자료 분석·기억 정리 등"] --> S
+    end
+
+    M --> DB[("MySQL")]
+    S --> FS[("업로드 파일<br/>로컬 디스크")]
+    AI --> OAI["OpenAI API"]
+    S -- "교재 목차 검색" --> WEB["서점 웹 페이지"]
+```
 
 ## 기술 스택
 
-- Java 17
-- Spring Boot 4.0.1
-- Spring Security, JWT
-- MyBatis
-- MySQL
-- Gradle
-- springdoc-openapi
+- Java 21, Spring Boot 4.0.1, Spring Security + JWT(jjwt)
+- MyBatis(Mapper XML), MySQL 8
+- Spring AI 2.0(OpenAI), Timefold Solver 2.4
+- 자료 본문 추출: PDFBox, Apache POI, hwplib·hwpxlib / 교재 목차 페이지 읽기: jsoup
+- springdoc-openapi, Gradle, GitHub Actions
 
-## 주요 기능
+JPA를 쓰지 않습니다. SQL은 `src/main/resources/mapper/`의 XML에 있습니다.
 
-- 회원가입/로그인: `/api/auth/signup`, `/api/auth/login`
-- 현재 사용자 조회: `/api/users/me`, `/api/users/me/detail`
-- 일기 CRUD, 검색, 즐겨찾기, 수정 이력, 통계
-- Todo CRUD, 완료/미완료 처리, 일별 달성률 통계
-- 정적 테스트 페이지: `/login.html`, `/signup.html`, `/diary.html`
+## 실행 방법
 
-## 실행 전 준비
+필요한 것: JDK 21, MySQL 8.
 
-`src/main/resources/application.properties`는 DB 접속 정보와 JWT 시크릿을 환경변수로 읽습니다.
-
-```properties
-jwt.secret=${JWT_SECRET}
-jwt.expiration=${JWT_EXPIRATION:3600000}
-spring.datasource.url=${DB_URL}
-spring.datasource.username=${DB_USERNAME}
-spring.datasource.password=${DB_PASSWORD}
-server.port=8080
-```
-
-실행 전에 다음 환경변수를 로컬 환경에 맞게 설정하세요.
+`application.properties`는 DB 접속 정보와 JWT 시크릿을 환경변수로 읽습니다.
 
 ```powershell
 $env:JWT_SECRET="your-jwt-secret"
 $env:DB_URL="jdbc:mysql://localhost:3306/memo?serverTimezone=Asia/Seoul&characterEncoding=UTF-8"
 $env:DB_USERNAME="your-db-username"
 $env:DB_PASSWORD="your-db-password"
+
+# AI 기능을 쓸 때만
+$env:AI_PROVIDER="openai"
+$env:OPENAI_API_KEY="your-openai-api-key"
+$env:OPENAI_MODEL="gpt-5.6-luna"
 ```
-
-로컬 MySQL에 `memo` 데이터베이스와 필요한 테이블을 준비한 뒤 실행하세요. 현재 저장소에는 별도 SQL 마이그레이션 파일이 없습니다.
-
-## 실행
 
 ```bash
-./gradlew bootRun
+./gradlew bootRun        # 기본 포트 8081
 ```
 
-Windows PowerShell에서는 다음 명령을 사용할 수 있습니다.
+로그인 응답의 `token`을 `Authorization: Bearer {token}`으로 보냅니다. 서버를 띄운 뒤 `/v3/api-docs.yaml`에서 전체 엔드포인트를 볼 수 있습니다.
 
-```powershell
-.\gradlew.bat bootRun
-```
+## 테스트 방법
 
-## 테스트
+통합 테스트는 사용자 DB(`memo`)가 아니라 스키마만 복제한 `memo_test`에 붙습니다.
 
 ```bash
-./gradlew test
+bash scripts/test-db/prepare-memo-test.sh   # memo의 스키마로 memo_test를 다시 만든다(스키마가 바뀌면 다시 실행)
+./gradlew test                              # 전체(DB 테스트 포함)
+./gradlew test -PexcludeDbTests             # 실제 표가 필요한 DB 테스트를 뺀다(CI와 같다)
 ```
 
-## 인증 방식
+CI는 빈 MySQL에서 `-PexcludeDbTests`로 돕니다. 뺄 테스트 목록은 `build.gradle`의 `excludeDbTests` 블록이 기준입니다.
 
-회원가입 또는 로그인 응답의 `token` 값을 이후 요청에 Bearer 토큰으로 전달합니다.
+## 문서 지도
 
-```http
-Authorization: Bearer {token}
-```
+| 문서 | 내용 |
+|---|---|
+| [docs/PORTFOLIO.md](docs/PORTFOLIO.md) | 이 프로젝트에서 겪은 문제와 해결, AI를 쓴 방식, 규모 |
+| [docs/product/README.md](docs/product/README.md) | 설계 문서 목록과 읽는 순서(설계의 기준) |
+| [docs/product/12-product-thesis.md](docs/product/12-product-thesis.md) | 무엇을 만들고 무엇은 만들지 않는가 |
+| [docs/product/99-changelog.md](docs/product/99-changelog.md) | 날짜별 확정 변경 이력 |
+| [docs/api-spec.md](docs/api-spec.md) | API 계약의 뜻·오류 코드·날짜별 추가 필드 |
+| [docs/context/](docs/context/) | 구조·규칙·도메인·스키마·API 요약 |
+| [docs/handoff/](docs/handoff/README.md) | 기능별 작업·검증 기록 |
+| [docs/STATUS.md](docs/STATUS.md) | 명세와 코드 대조 결과(2026-11-26) |
 
-인증 없이 접근 가능한 경로는 `/api/auth/**`, `/docs/**`, 정적 HTML/CSS/JS/JSX 파일, `/error`입니다. 그 외 API는 JWT 인증이 필요합니다.
-
-## API 문서
-
-- 수동 API 명세: [docs/api-spec.md](docs/api-spec.md)
-- OpenAPI 파일: [docs/openapi.yaml](docs/openapi.yaml)
-- springdoc-openapi 의존성이 포함되어 있지만, 현재 Security 설정은 `/swagger-ui/**`와 `/v3/api-docs/**`를 공개 경로로 열어두지 않습니다.
-
-## 제품 문서
-
-| 문서 | 설명 |
-| --- | --- |
-| [01-product-plan.md](docs/product/01-product-plan.md) | 앱의 최종 방향, 1차 사용자, 성공 기준 |
-| [02-feature-structure.md](docs/product/02-feature-structure.md) | 기록 / 정리 / 실행 / 분석 계층 구조 |
-| [03-planning-system.md](docs/product/03-planning-system.md) | DailyPlan / ScheduleBlock / Todo 역할 분리 |
-| [04-requirements.md](docs/product/04-requirements.md) | 상세 기능별 구현 요구사항 |
-| [05-database.md](docs/product/05-database.md) | 테이블, enum, 인덱스 설계 메모 |
-| [06-mvp-roadmap.md](docs/product/06-mvp-roadmap.md) | 1차-A부터 1.5차까지 MVP 릴리스 단위 |
-| [07-ideas.md](docs/product/07-ideas.md) | 아이디어 주차장 / 미확정 아이디어 기록 |
-| [08-today-execution-loop.md](docs/product/08-today-execution-loop.md) | Today 화면 중심 실행 루프, Todo/ScheduleBlock 역할, 1차-A 사용자 입력 범위 정리 |
-| [99-changelog.md](docs/product/99-changelog.md) | 확정 변경 이력 |
-
-문서 수정 기준:
-
-- 미확정 아이디어는 `docs/product/07-ideas.md`에 기록합니다.
-- 아이디어가 확정되면 해당 문서와 `docs/product/99-changelog.md`에 반영합니다.
-- `docs/product/99-changelog.md`는 확정 변경 이력의 기준 문서입니다.
-
-## 기본 API 요약
-
-| 구분 | 메서드/경로 | 설명 |
-| --- | --- | --- |
-| Auth | `POST /api/auth/signup` | 회원가입 및 JWT 발급 |
-| Auth | `POST /api/auth/login` | 로그인 및 JWT 발급 |
-| Users | `GET /api/users/me` | 현재 사용자 기본 정보 |
-| Users | `GET /api/users/me/detail` | 현재 사용자 상세 정보 |
-| Diaries | `GET /api/diaries` | 일기 목록, 필터, 페이지 조회 |
-| Diaries | `GET /api/diaries/search` | 일기 검색 |
-| Diaries | `POST /api/diaries` | 일기 작성 |
-| Diaries | `GET /api/diaries/{diaryId}` | 일기 상세 조회 |
-| Diaries | `PUT /api/diaries/{diaryId}` | 일기 수정 |
-| Diaries | `DELETE /api/diaries/{diaryId}` | 일기 삭제 |
-| Diaries | `PATCH /api/diaries/{diaryId}/favorite` | 즐겨찾기 토글 |
-| Diaries | `GET /api/diaries/{diaryId}/revisions` | 수정 이력 조회 |
-| Diaries | `POST /api/diaries/{diaryId}/revisions/{revisionId}/restore` | 수정 이력 복원 |
-| Diaries | `GET /api/diaries/statistics/summary` | 일기 요약 통계 |
-| Diaries | `GET /api/diaries/statistics/mood` | 기분별 통계 |
-| Diaries | `GET /api/diaries/statistics/monthly` | 월별 통계 |
-| Diaries | `GET /api/diaries/statistics/streak` | 연속 작성 통계 |
-| Todos | `POST /api/todos` | Todo 생성 |
-| Todos | `GET /api/todos?date=YYYY-MM-DD` | 날짜별 Todo 목록 |
-| Todos | `GET /api/todos/{todoId}` | Todo 상세 조회 |
-| Todos | `PUT /api/todos/{todoId}` | Todo 수정 |
-| Todos | `PATCH /api/todos/{todoId}/complete` | Todo 완료 처리 |
-| Todos | `PATCH /api/todos/{todoId}/uncomplete` | Todo 미완료 처리 |
-| Todos | `DELETE /api/todos/{todoId}` | Todo 삭제 |
-| Todos | `GET /api/todos/statistics/daily?date=YYYY-MM-DD` | Todo 일별 통계 |
+문서 수정 규칙은 [docs/product/README.md](docs/product/README.md)의 「문서 수정 기준」을 따릅니다.
