@@ -44,7 +44,7 @@ ai_proposals/items               적용 전 AI 제안과 사용자 반응
 
 ## 기술 스택
 
-- Java 17
+- Java 21
 - Spring Boot 4.0.1
 - Spring Security, JWT
 - MyBatis Mapper/XML
