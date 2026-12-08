@@ -165,6 +165,11 @@ courses.topic_tree_version / course_topics.merged_into_topic_id, review_note / c
   모델 프롬프트에서 데이터로 취급된다.
 - **C++ 소스·헤더(`.cpp`·`.cc`·`.cxx`·`.h`·`.hpp`)도 같은 경로다**(2026-10-18). 컴파일·실행하지 않고 `.sh`와 똑같이 60줄 블록으로
   읽는다. 저장 content type은 `text/plain`, 확장자만 바꾼 실행 파일(PE·ELF)은 거절한다. 다른 언어 소스(`.py` 등)는 아직 받지 않는다.
+- **C 소스(`.c`)도 같은 경로다**(2026-11-26). 헤더 `.h`는 원래부터 받던 C·C++ 공용 확장자다.
+- **JSP(`.jsp`)도 같은 경로다**(2026-11-26). 서버에서 돌리지 않고 60줄 블록 텍스트로 읽으며, 저장 content type은 `text/plain`이라
+  내려받을 때 HTML로 렌더되지 않는다. `.jspx`·`.java` 등은 아직 받지 않는다.
+- **XML(`.xml`)도 같은 경로다**(2026-11-26). XML 파서를 쓰지 않고 평문으로 읽으므로 DTD·외부 엔티티를 따라가지 않는다.
+  저장 content type은 `text/plain`.
 
 ## 5. 토픽 연결과 구조 변경안
 

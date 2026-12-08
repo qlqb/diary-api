@@ -7,6 +7,7 @@ import com.jungwoo.project.memo.ai.dto.ProposalItem;
 import com.jungwoo.project.memo.common.exception.ConflictException;
 import com.jungwoo.project.memo.execution.ExecutionItemMapper;
 import com.jungwoo.project.memo.execution.ExecutionItemService;
+import com.jungwoo.project.memo.execution.dto.ExecutionItemCreateRequest;
 import com.jungwoo.project.memo.execution.dto.ExecutionItemUnscheduleRequest;
 import com.jungwoo.project.memo.execution.domain.ExecutionItem;
 import com.jungwoo.project.memo.execution.domain.ExecutionOriginType;
@@ -115,6 +116,33 @@ class PlanConfirmAndPlacementIntegrationTest {
 
         assertThat(countRows("execution_items", "plan_version_id = " + plan.getPlanVersionId()))
                 .as("plan_version_id 기록 행 수").isEqualTo(5);
+    }
+
+    @Test
+    void confirm_addedItemsJoinThePlanAsManualItems() {
+        LocalDate start = today().plusDays(7);
+        LocalDate end = start.plusDays(6);
+        Long proposalId = givenPlanProposal(start, end, 2);
+        LocalDateTime at = start.plusDays(1).atTime(19, 0);
+
+        PlanVersion plan = planConfirmService.confirm(userId(), proposalId, PlanConfirmRequest.builder()
+                .title(TITLE_PREFIX + "직접 더함")
+                .addedItems(List.of(ExecutionItemCreateRequest.builder()
+                        .title("  " + TITLE_PREFIX + "내가 더한 복습 ")
+                        .scheduledDate(at.toLocalDate()).scheduledStartAt(at).scheduledEndAt(at.plusMinutes(50))
+                        .expectedMinutes(50).build()))
+                .build());
+
+        List<PlanSnapshotItem> snapshot = snapshotCodec.fromJson(plan.getItemsSnapshot());
+        assertThat(snapshot).as("AI 항목 2 + 직접 더한 1").hasSize(3);
+        Long addedId = snapshot.stream().filter(i -> (TITLE_PREFIX + "내가 더한 복습").equals(i.title()))
+                .map(PlanSnapshotItem::executionItemId).findFirst().orElseThrow();
+        ExecutionItem added = executionItemMapper.findByIdsForReview(userId(), List.of(addedId)).get(0);
+        assertThat(added.getPlanVersionId()).as("같은 판에 들어간다").isEqualTo(plan.getPlanVersionId());
+        assertThat(added.getOriginType()).as("AI가 만든 것으로 기록하지 않는다").isEqualTo(ExecutionOriginType.MANUAL);
+        assertThat(added.getPlacementType()).isEqualTo(PlacementType.TIME_FIXED);
+        assertThat(added.getScheduledStartAt()).isEqualTo(at);
+        assertThat(added.getScheduledEndAt()).isEqualTo(at.plusMinutes(50));
     }
 
     @Test

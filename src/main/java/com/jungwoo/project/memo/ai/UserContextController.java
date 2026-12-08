@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -22,6 +23,10 @@ import java.util.List;
  *
  * <p>모든 변경 응답의 staleDraftIds는 그 내용을 근거로 든 <b>열린</b> 계획 초안이다 — 화면이 "갱신 필요"로 표시한다.
  * 이미 적용한 일정은 바뀌지 않는다.
+ *
+ * <p>(2026-12-07, 설계 22번 §7) 지우기는 두 가지다: {@code POST /{id}/archive}(이것만 보관 — 같은 말을 다시 하면 다시 기억한다)와
+ * {@code DELETE /{id}}(다시 기억하지 않기 — 같은 내용 저장을 막는다). 있던 기억이 바뀐 일은 {@code GET /changes}로 보고
+ * {@code POST /changes/{changeId}/restore}로 되살린다(그 기억의 마지막 변경만).
  */
 @Slf4j
 @RestController
@@ -30,6 +35,7 @@ import java.util.List;
 public class UserContextController {
 
     private final UserContextService userContextService;
+    private final UserContextChangeService changeService;
 
     /**
      * 고치기. content 말고는 선택 — 비우면 그대로 둔다.
@@ -89,5 +95,41 @@ public class UserContextController {
         log.info("DELETE /api/contexts/{} - userId={}", contextId, principal.getUserId());
         UserContextService.Change change = userContextService.withdraw(principal.getUserId(), contextId);
         return ResponseEntity.ok(new ChangeResponse(change.context(), change.staleDraftIds()));
+    }
+
+    /** 지우기(보관). 같은 말을 다시 하면 다시 기억한다. 이력에 남아 되살릴 수 있다. */
+    @PostMapping("/{contextId}/archive")
+    public ResponseEntity<ChangeResponse> archive(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable Long contextId
+    ) {
+        log.info("POST /api/contexts/{}/archive - userId={}", contextId, principal.getUserId());
+        UserContextService.Change change = userContextService.archive(principal.getUserId(), contextId);
+        return ResponseEntity.ok(new ChangeResponse(change.context(), change.staleDraftIds()));
+    }
+
+    /**
+     * 최근 바뀐 기억(새것부터).
+     *
+     * @param days  며칠 전까지(기본 14, 최대 90)
+     * @param limit 최대 개수(기본 50, 최대 100)
+     */
+    @GetMapping("/changes")
+    public ResponseEntity<List<UserContextChangeService.ChangeView>> changes(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam(required = false) Integer days,
+            @RequestParam(required = false) Integer limit
+    ) {
+        return ResponseEntity.ok(changeService.recentChanges(principal.getUserId(), days, limit));
+    }
+
+    /** 되살리기. 남의 것·없는 번호는 404(E404_035), 되살릴 수 없으면 409(E409_056, details.reason). */
+    @PostMapping("/changes/{changeId}/restore")
+    public ResponseEntity<UserContextChangeService.Restored> restore(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable Long changeId
+    ) {
+        log.info("POST /api/contexts/changes/{}/restore - userId={}", changeId, principal.getUserId());
+        return ResponseEntity.ok(changeService.restore(principal.getUserId(), changeId));
     }
 }

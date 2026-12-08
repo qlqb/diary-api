@@ -650,16 +650,25 @@ class AiProposalServiceTest {
     }
 
     @Test
-    void createFromItems_dropsMoveCandidate_whenTimeGivenForItemWithoutFixedTime() {
-        // 시각 없는 항목에 시각을 붙이는 것은 이동이 아니라 배치 형식 변경이다 — 조용히 버린다.
+    void createFromItems_keepsMoveCandidate_whenTimeGivenForItemWithoutFixedTime() {
+        // (2026-12-05) 시각 없는 항목에 시각을 붙여 옮기는 것도 이동이다 — 예전에는 조용히 버렸다.
         ExecutionItem target = plannedItem(500L, 0L, "자료구조 복습", 30);
         when(executionItemService.findOwnedForAdjustment(500L, USER_ID)).thenReturn(target);
+        when(persistenceService.save(any(), any(), any(), any(), any(), any()))
+                .thenReturn(AiProposalResponse.builder().proposalId(PROPOSAL_ID).build());
 
-        assertThatThrownBy(() -> service.createFromItems(USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, List.of(),
+        service.createFromItems(USER_ID, CONVERSATION_ID, SOURCE_MESSAGE_ID, List.of(),
                 List.of(new ProposalAdjustment(500L, ProposalOperation.MOVE, null, null, TARGET_DATE,
                         LocalTime.of(16, 0), LocalTime.of(16, 30), "이유")),
-                TARGET_DATE, List.of()))
-                .isInstanceOf(ServiceUnavailableException.class);
+                TARGET_DATE, List.of());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<ProposalItemPayload>> captor = ArgumentCaptor.forClass(List.class);
+        verify(persistenceService).save(any(), any(), any(), captor.capture(), any(), any());
+        ProposalItemPayload payload = captor.getValue().get(0);
+        assertThat(payload.effectiveOperation()).isEqualTo(ProposalOperation.MOVE);
+        assertThat(payload.scheduledStartAt()).isEqualTo(TARGET_DATE.atTime(16, 0));
+        assertThat(payload.scheduledEndAt()).isEqualTo(TARGET_DATE.atTime(16, 30));
     }
 
     @Test

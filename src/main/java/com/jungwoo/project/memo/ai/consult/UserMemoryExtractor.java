@@ -34,6 +34,12 @@ import java.util.regex.Pattern;
  *
  * <p>상담 한도에 세지 않는다(같은 턴의 보조 호출). 대신 하루 상한이 따로 있고, 기억할 신호가 없는 발화에는 호출하지 않는다.
  * 실패·시간 초과는 빈 목록이다 — 턴은 그대로 성공한다.
+ *
+ * <p><b>과목 사실(진도·시험 범위·막힘·해결)만 뽑는다.</b> 이 호출은 발화 한 줄만 보므로 그 말이 이번 계획 하나에 대한 요청인지,
+ * 앞으로의 기준인지, 앞 초안을 고치는 말인지 알 수 없다. (2026-12-06) 예전에는 목표·선호·제약도 뽑아서 "다음주 시험인데"·
+ * "11일까지인데"·앱 버튼이 채운 재조정 문장 같은 조각이 기간 없는 기억으로 쌓였고(11/26~12/6 저장된 49건이 모두 이 경로),
+ * 계획 초안이 그 조각을 확인된 사실로 따라 기간 첫 이틀에만 채워졌다. 나머지 종류는 대화를 보는 상담 모델이 정한다
+ * ({@code AiConversationService.mergeExtractedMemory}).
  */
 @Slf4j
 @Service
@@ -72,7 +78,9 @@ public class UserMemoryExtractor {
               text: quote와 같게 둔다.
               evidenceType: STATED(직접 말한 사실) | SELF_REPORT(자기평가: "이제 할 수 있어", "애매해").
               kind: PROGRESS(수업에서 어디까지 나갔나) | EXAM_SCOPE(시험 범위, label에 시험 이름) | DIFFICULTY(막힌 곳)
-                    | RESOLVED(막혔던 것을 풀었다, help에 SOLO 또는 GUIDED) | GOAL | PREFERENCE | CONSTRAINT | OTHER.
+                    | RESOLVED(막혔던 것을 풀었다, help에 SOLO 또는 GUIDED). 이 넷만 뽑는다.
+            목표·선호·제약, 계획을 짜 달라·다시 잡아 달라는 요청, 지금 시각, 초안을 고쳐 달라는 말은 뽑지 않는다 — 그 말이 이번
+            계획 하나에 대한 것인지 앞으로의 기준인지는 대화를 보는 상담이 따로 정한다.
               topicId: 사용자가 가리킨 단원의 번호(#n)만. 제목이 같은 단원이 여럿이면 사용자가 말한 번호의 단원.
               scopeStart/scopeEnd: "이번 주만"처럼 기간이 정해진 말이면 실제 날짜(YYYY-MM-DD), 아니면 null.
               resolves: 사용자가 [열린 막힘] 중 하나를 풀었다고 하면 그 m 번호의 숫자. 분명하지 않으면 null.
@@ -144,6 +152,7 @@ public class UserMemoryExtractor {
             return out.memory().stream().filter(java.util.Objects::nonNull)
                     .filter(m -> m.quote() != null && m.quote().strip().length() >= 2
                             && said.contains(com.jungwoo.project.memo.ai.UserContextService.key(m.quote())))
+                    .filter(m -> isCourseFact(m.kind()))
                     .filter(m -> StudyFactRules.kindBackedBy(FactKind.parse(m.kind()), m.quote()))
                     .limit(4)
                     .map(m -> new ConsultOut.MemoryOut(m.quote().strip(), m.evidenceType(), courseId, m.scopeStart(),
@@ -154,6 +163,12 @@ public class UserMemoryExtractor {
             log.warn("기억 추출 실패 — 이번 턴은 기억 없이 끝난다. userId={}, {}", userId, e.getClass().getSimpleName());
             return List.of();
         }
+    }
+
+    /** 모델이 지침과 달리 목표·선호·제약·종류 없음을 내도 저장하지 않는다. */
+    private static boolean isCourseFact(String kind) {
+        FactKind parsed = FactKind.parse(kind);
+        return parsed != null && parsed.courseFact();
     }
 
     String prompt(Long userId, Long courseId, String userMessage) {

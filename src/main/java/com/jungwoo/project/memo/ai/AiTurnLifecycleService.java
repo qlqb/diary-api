@@ -73,7 +73,7 @@ public class AiTurnLifecycleService {
 
     // 기본값을 필드 이니셜라이저에도 둔다 — 순수 단위 테스트(@InjectMocks)는 Spring 컨텍스트
     // 없이 @Value를 처리하지 않으므로, 이게 없으면 테스트에서 0초가 돼 stale 판정이 어긋난다.
-    @Value("${ai.request.timeout-seconds:90}")
+    @Value("${ai.consultation.turn-timeout-seconds:${ai.request.timeout-seconds:90}}")
     private int requestTimeoutSeconds = 90;
 
     /** 요청 타임아웃을 넘기고도 이만큼 더 지나야 "오래된 요청"으로 보고 잠금을 회수한다. */

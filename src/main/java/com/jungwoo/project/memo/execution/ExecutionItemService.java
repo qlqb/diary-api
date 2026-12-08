@@ -420,6 +420,9 @@ public class ExecutionItemService {
      * 위해 새 액션/새 이벤트 타입을 만들지 않는다.
      *
      * 날짜도 시각도 실제로 달라지지 않으면 이동이 아니므로 막는다(MOVE_TARGET_DATE_INVALID).
+     *
+     * 시각 없는 항목(DATE_ONLY)에 시각을 주면 그 시각으로 잡는다 — 이 이동으로 TIME_FIXED가 된다. 날짜가 없는 항목
+     * (UNSCHEDULED)은 여전히 여기서 다루지 않는다.
      */
     @Transactional
     public ExecutionItemResponse move(Long executionItemId, Long userId, ExecutionItemMoveRequest request) {
@@ -443,15 +446,18 @@ public class ExecutionItemService {
                     && !request.getEndTime().equals(java.time.LocalTime.MIDNIGHT)) {
                 throw new BadRequestException(ErrorCode.INVALID_TIME_RANGE);
             }
-            // 시각 없는 항목에 시각을 붙이는 것은 이동이 아니라 배치 형식 변경이다 — 여기서 하지 않는다.
-            if (!PlacementType.TIME_FIXED.equals(item.getPlacementType())) {
-                throw new BadRequestException(ErrorCode.TASK_MUST_NOT_HAVE_TIME);
-            }
         }
+        /*
+         * (2026-12-05) 시각 없는 항목(DATE_ONLY)에 시각을 주면 그 시각으로 잡는다 — 이 이동으로 TIME_FIXED가 된다. 예전에는
+         * "이동이 아니라 배치 형식 변경"이라며 막았는데(TASK_MUST_NOT_HAVE_TIME), 그러면 시각 없이 남은 조각("남은 분량")을
+         * 시간표에 앉힐 길이 없다. 2026-12-02 상담의 "시간 미정인 거 실제 시간에 배치해줘"가 그래서 날짜만 옮기고 끝났다.
+         */
+        boolean attachTime = timeGiven && PlacementType.DATE_ONLY.equals(item.getPlacementType());
+        boolean timed = attachTime || PlacementType.TIME_FIXED.equals(item.getPlacementType());
 
         LocalDateTime newStart = item.getScheduledStartAt();
         LocalDateTime newEnd = item.getScheduledEndAt();
-        if (PlacementType.TIME_FIXED.equals(item.getPlacementType())) {
+        if (timed) {
             if (timeGiven) {
                 newStart = LocalDateTime.of(toDate, request.getStartTime());
                 // 끝이 시작보다 이르거나 같으면 자정을 넘긴 것이다(23:40~00:40) — 끝은 다음 날이다.
@@ -466,7 +472,7 @@ public class ExecutionItemService {
         }
 
         // move는 validatePlacement를 지나지 않으므로 여기서 같은 규칙을 건다.
-        if (PlacementType.TIME_FIXED.equals(item.getPlacementType())) {
+        if (timed) {
             requireMinutePrecision(newStart, newEnd);
             if (!fitsOneSitting(toDate, newStart, newEnd)) {
                 throw new BadRequestException(ErrorCode.INVALID_TIME_RANGE);
@@ -483,19 +489,33 @@ public class ExecutionItemService {
         // 이동으로 구간이 달라지면 길이도 달라진다. 시각만 갱신하고 expected_minutes를 두면
         // 2시간짜리를 6시간으로 늘려도 120분으로 남는다 — 같은 UPDATE에서 함께 맞춘다.
         // 날짜만 옮기는 경우(구간 길이 동일)에는 계산 결과도 같으므로 아무것도 달라지지 않는다.
+        // 시각을 붙이는 경우도 같다 — 길이는 새 구간이 정한다(41분짜리를 45분 칸에 놓으면 45분이 된다).
         Integer newExpectedMinutes = PlacementDuration.resolve(
-                item.getPlacementType(), newStart, newEnd, null);
+                timed ? PlacementType.TIME_FIXED : item.getPlacementType(), newStart, newEnd, null);
 
-        int updated = executionItemMapper.updateForMove(
-                executionItemId, userId, request.getVersion(), toDate, newStart, newEnd, newExpectedMinutes);
+        // 시각을 붙일 때는 배치 형식도 함께 바뀐다(DATE_ONLY → TIME_FIXED). 한 UPDATE에서 형식·시각·길이를 같이 맞춘다.
+        int updated = attachTime
+                ? executionItemMapper.applyTimeFixedPlacement(
+                        userId, executionItemId, request.getVersion(), toDate, newStart, newEnd, newExpectedMinutes)
+                : executionItemMapper.updateForMove(
+                        executionItemId, userId, request.getVersion(), toDate, newStart, newEnd, newExpectedMinutes);
         if (updated != 1) {
             throw new ConflictException(ErrorCode.VERSION_CONFLICT);
         }
 
+        Map<String, Object> beforeState = moveState(fromDate, item.getScheduledStartAt(), item.getScheduledEndAt());
+        Map<String, Object> afterState = moveState(toDate, newStart, newEnd);
+        if (attachTime) {
+            // 이 이동이 배치 형식과 길이도 바꿨다는 것이 이력에 남아야 한다.
+            beforeState.put("placementType", PlacementType.DATE_ONLY);
+            beforeState.put("expectedMinutes", item.getExpectedMinutes());
+            afterState.put("placementType", PlacementType.TIME_FIXED);
+            afterState.put("expectedMinutes", newExpectedMinutes);
+        }
         insertEvent(executionItemId, userId, ExecutionEventType.MOVED, ExecutionEventActorType.USER,
                 request.getReason(),
-                toJson(moveState(fromDate, item.getScheduledStartAt(), item.getScheduledEndAt())),
-                toJson(moveState(toDate, newStart, newEnd)),
+                toJson(beforeState),
+                toJson(afterState),
                 item.getVersion(), item.getVersion() + 1);
 
         log.info("실행 조각 이동: executionItemId={}, {} {} -> {} {}",

@@ -20,6 +20,7 @@
 | `plan-intent-preservation-plan-2026-10-18.md`, `plan-intent-preservation-2026-10-18.md` | 완료 | 21번 |
 | `consult-tools-plan-2026-10-25.md`, `consult-tools-2026-10-26.md` | 완료(dev-playground 합침, 마이그레이션 `2026-10-26-change-bundles.sql`) | 99-changelog 2026-10-26 (product 기준 문서는 아직 없다) |
 | `consult-intent-2026-11-19.md` | 구현·테스트 완료(커밋 전, 마이그레이션 `2026-11-19-message-kind.sql` 로컬 적용, 실모델 재현 통과, 버튼 승인은 단위 테스트만) | 13번 §11.1, 99-changelog 2026-11-19 |
+| `plan-experience-plan-2026-11-20.md` | 1~5단계 구현·테스트 완료(커밋 전). 실측 후 수정할 항목 목록(§3), 결과·리뷰 반영(§6) | 99-changelog 2026-11-20, api-spec(Plan Experience) |
 | `state-transition-audit-2026-11-02.md` | 조사(코드 수정 없음) | CONVENTIONS.md 「상태 전이」, 07번 「확인된 결함·후속 작업」 |
 
 ## 운영 DB 반영 확인

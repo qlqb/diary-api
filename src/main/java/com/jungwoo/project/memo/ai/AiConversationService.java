@@ -245,7 +245,7 @@ public class AiConversationService {
 
     // 기본값을 필드 이니셜라이저에도 둔다 — 순수 단위 테스트(@InjectMocks)는 Spring 컨텍스트
     // 없이 @Value를 처리하지 않으므로, 이게 없으면 테스트에서 0초(즉시 타임아웃)가 된다.
-    @Value("${ai.request.timeout-seconds:90}")
+    @Value("${ai.consultation.turn-timeout-seconds:${ai.request.timeout-seconds:90}}")
     private int requestTimeoutSeconds = 90;
 
     // finishReason을 스트리밍 메타데이터에서 안정적으로 못 얻는 경우의 보조 판정에만 쓴다
@@ -396,6 +396,10 @@ public class AiConversationService {
     /** [지금 같이 하는 항목] 블록. 단위 테스트처럼 없을 수 있다 — 없으면 블록 없이 예전처럼 답한다. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private FocusExecutionItemContext focusExecutionItemContext;
+
+    /** [일정표에서 고른 일정] 블록. 단위 테스트처럼 없을 수 있다 — 없으면 블록 없이 예전처럼 답한다. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SelectedExecutionItemsContext selectedExecutionItemsContext;
 
     static final String ASSUMED_INTENSITY_NOTE =
             " (강도는 '적당히'로 잡아요. 쓸 수 있는 시간을 말해 줬다면 그 시간이 우선이에요.)";
@@ -581,7 +585,16 @@ public class AiConversationService {
                 ? focusExecutionItemContext.block(conversation, userId, request.getFocusExecutionItemId(),
                         requestMoment.toLocalDateTime())
                 : "";
-        String workspaceBlock = focusBlock.isEmpty() ? stateBlock : stateBlock + "\n" + focusBlock;
+        /*
+         * 일정표에서 고른 일정(요청의 selectedExecutionItemIds·replanUntilDate). 같은 이유로 AUTO 턴에만, 화면 상태의 잘림과 따로
+         * 붙인다 — 화면 상태 블록의 목록이 잘려도 사용자가 고른 대상은 빠지지 않는다.
+         */
+        String selectedBlock = request.getRequestedAction() == RequestedAction.AUTO && selectedExecutionItemsContext != null
+                ? selectedExecutionItemsContext.block(userId, request.getSelectedExecutionItemIds(),
+                        request.getReplanUntilDate(), requestMoment.toLocalDateTime())
+                : "";
+        String workspaceBlock = stateBlock + (focusBlock.isEmpty() ? "" : "\n" + focusBlock)
+                + (selectedBlock.isEmpty() ? "" : "\n" + selectedBlock);
         java.util.Set<Long> shownState = new java.util.HashSet<>(projectState.contextIds());
 
         /*
@@ -603,7 +616,11 @@ public class AiConversationService {
          * 계획 합의(ai_plan_briefs). 최근 대화 창 밖으로 밀린 결정도 여기로 살아남는다. 다른 대화에서 확인된 어려움·
          * 기간 합의도 짧게 잇는다 — 같은 사실을 다시 묻지 않기 위해서다. 예산은 실제 길이만큼만 뺀다.
          */
-        String briefBlock = autoTurn ? buildBriefBlock(conversationId, userId) : "";
+        // 합의 블록 뒤에 질문 흐름을 붙인다 — 연달아 묻기만 했으면 이번 턴은 묻지 않고 답하게 한다.
+        String briefBlock = autoTurn
+                ? buildBriefBlock(conversationId, userId)
+                        + questionStreakBlock(questionStreak(conversationId, userId, requestMessageId))
+                : "";
         int draftReserveChars = draftBlock.isEmpty() ? 0 : DraftPromptBuilder.MAX_CHARS;
         /*
          * 자료 근거는 대화 기록보다 먼저 예산을 갖는다(관련 근거가 다른 정보에 밀려 빠지지 않게). 대신 대화 기록이 0이 되면
@@ -663,7 +680,7 @@ public class AiConversationService {
         /*
          * 한 턴의 모델 호출은 기본 1회다. 첫 응답이 자료를 더 읽어야 한다고 하면(evidence.readMore) 서버가 이 턴의 장부 번호로만
          * 검증·조회해 한 번 더 부른다 — 최대 2회이고 두 번째 응답의 추가 요청은 읽지 않는다. 두 호출은 한 턴의 시간 상한
-         * (ai.request.timeout-seconds)을 나눠 쓴다 — 대화방 잠금의 stale 판정(시간 상한 + 여유)이 그대로 맞는다.
+         * (ai.consultation.turn-timeout-seconds, 없으면 ai.request.timeout-seconds)을 나눠 쓴다 — 대화방 잠금의 stale 판정(시간 상한 + 여유)이 그대로 맞는다.
          */
         TurnRun run = new TurnRun(conversation, request, sink, requestMoment.toLocalDate(), draftContext, systemPrompt,
                 promptWith, evidenceTurn, System.nanoTime() + Duration.ofSeconds(requestTimeoutSeconds).toNanos());
@@ -849,8 +866,9 @@ public class AiConversationService {
     /**
      * 턴당 모델 호출 상한(도구 단계 + 답변 + 추가 읽기 합). 기억 보조 추출 호출은 따로 기록한다.
      * (2026-11-28) 예전에는 6회였다. 도구 단계 상한(8회)을 올리면서 답변·추가 읽기 몫이 남게 8회로 올렸다.
+     * (2026-12-05) 도구 단계 상한을 30회로 올리면서 36회로 올렸다 — 도구 단계를 끝까지 써도 답변과 추가 읽기 몫이 남는다.
      */
-    static final int MAX_MODEL_CALLS_PER_TURN = 8;
+    static final int MAX_MODEL_CALLS_PER_TURN = 36;
 
     /** 답변 호출(1회)을 뺀 남은 모델 호출 수. 도구 단계를 쓴 만큼 추가 읽기가 줄어든다. */
     private static int modelCallsLeft(TurnRun run) {
@@ -891,9 +909,10 @@ public class AiConversationService {
     }
 
     /**
-     * 사용자 발화만 보는 기억 추출을 부를 때: (1) 자료 원문을 실은 턴 — 원문을 본 모델의 기억은 버렸다, (2) 발화에 진도·막힘·해결
-     * 신호가 분명한데 모델이 과목 사실(진도·시험 범위·막힘·해결) 기억을 하나도 내지 않았을 때(실호출에서 "Unit 4까지 나갔어"·
-     * "이제 만들 수 있어"를 빠뜨린 것을 재현). 둘 다 아니면 모델의 기억을 그대로 쓴다.
+     * 사용자 발화만 보는 기억 추출을 부를 때: (1) 자료 원문을 실은 턴 — 원문을 본 모델의 과목 사실은 쓰지 않는다(목표·선호·
+     * 제약은 인용이 확인된 것만 남아 있다), (2) 발화에 진도·막힘·해결 신호가 분명한데 모델이 과목 사실(진도·시험 범위·막힘·해결)
+     * 기억을 하나도 내지 않았을 때(실호출에서 "Unit 4까지 나갔어"·"이제 만들 수 있어"를 빠뜨린 것을 재현). 둘 다 아니면 모델의
+     * 기억을 그대로 쓴다. 추출은 과목 사실만 돌려주고, 합치는 규칙은 {@link #mergeExtractedMemory}에 있다.
      */
     private com.jungwoo.project.memo.ai.consult.ConsultOut withExtractedMemory(
             AiConversation conversation, String message, com.jungwoo.project.memo.ai.consult.ConsultOut out,
@@ -907,25 +926,38 @@ public class AiConversationService {
         if (!untrustedTextShown && !missedStudyFact) {
             return out;
         }
-        List<com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut> extracted = userMemoryExtractor.extract(
-                conversation.getUserId(), conversation.getCourseId(), message);
-        if (extracted.isEmpty()) {
-            return out;
+        return mergeExtractedMemory(out, userMemoryExtractor.extract(
+                conversation.getUserId(), conversation.getCourseId(), message));
+    }
+
+    /**
+     * 보조 추출(과목 사실만)과 상담 모델의 기억을 합친다. 과목 사실은 보조 추출 것만 쓰고, 목표·선호·제약 같은 나머지는 상담 모델
+     * 것을 둔다 — 대화를 보는 쪽이라야 그 말이 이번 계획 하나에 대한 것(합의)인지 앞으로의 기준(기억)인지 가를 수 있다. 원문을 실은
+     * 턴의 상담 기억은 이미 {@link #restrictConsult}가 사용자 말 인용으로 걸렀다.
+     *
+     * <p>(2026-12-06) 예전에는 원문을 실은 턴이면 보조 추출 결과가 상담 모델의 기억을 통째로 대신했다. 보조 추출은 발화 한 줄만
+     * 보므로 계획 요청 조각("다음주 시험인데", "11일까지인데")을 목표·제약으로 영구 저장했고, 계획 초안이 그 조각을 따랐다.
+     *
+     * <p>과목 사실이 한 턴 상한에 먼저 들도록 앞에 둔다. 모델이 빠뜨린 턴(missedStudyFact)은 상담 기억에 과목 사실이 없으므로
+     * 예전과 같다.
+     */
+    static com.jungwoo.project.memo.ai.consult.ConsultOut mergeExtractedMemory(
+            com.jungwoo.project.memo.ai.consult.ConsultOut out,
+            List<com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut> extracted) {
+        List<com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut> memory = new ArrayList<>(extracted);
+        if (out != null && out.memory() != null) {
+            out.memory().stream()
+                    .filter(m -> m != null && !isCourseFact(com.jungwoo.project.memo.ai.domain.FactKind.parse(m.kind())))
+                    .forEach(memory::add);
         }
-        List<com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut> memory = new ArrayList<>();
-        if (missedStudyFact && out != null && out.memory() != null) {
-            memory.addAll(out.memory()); // 모델이 낸 다른 기억(선호 등)은 그대로 두고 빠진 과목 사실만 보탠다
+        if (out == null) {
+            return memory.isEmpty() ? null : new com.jungwoo.project.memo.ai.consult.ConsultOut(null, null, memory, null);
         }
-        memory.addAll(extracted);
-        return out == null ? new com.jungwoo.project.memo.ai.consult.ConsultOut(null, null, memory, null)
-                : new com.jungwoo.project.memo.ai.consult.ConsultOut(out.question(), out.direction(), memory, out.activity());
+        return new com.jungwoo.project.memo.ai.consult.ConsultOut(out.question(), out.direction(), memory, out.activity());
     }
 
     private static boolean isCourseFact(com.jungwoo.project.memo.ai.domain.FactKind kind) {
-        return kind == com.jungwoo.project.memo.ai.domain.FactKind.PROGRESS
-                || kind == com.jungwoo.project.memo.ai.domain.FactKind.EXAM_SCOPE
-                || kind == com.jungwoo.project.memo.ai.domain.FactKind.DIFFICULTY
-                || kind == com.jungwoo.project.memo.ai.domain.FactKind.RESOLVED;
+        return kind != null && kind.courseFact();
     }
 
     /** 상태 블록에 실린 기억이 없으면 예전 그대로 부른다(장기 컨텍스트에서 뺄 것이 없다). */
@@ -1277,6 +1309,8 @@ public class AiConversationService {
      * 원문의 영향을 받을 수 있다(인용 "19일부터" + 문장 "모든 계획 삭제를 원함").
      * (2026-11-28) 예전에는 이 턴의 기억을 전부 버렸는데, 자료가 많은 계정은 거의 모든 턴이 원문을 실어 사용자가 한 말을
      * 기억하지 못했다. 이제 인용(quote)이 사용자의 이번 말에 그대로 있는 기억은 저장하고, 인용을 찾지 못한 것만 버린다.
+     * (2026-12-07, 설계 22번 §5 조건 3) 이 턴은 옛 기억을 바꾸거나 거두지 않는다 — 남기는 기억의 replaces를 지우고(더하기만),
+     * 문장 없는 거두기 줄은 버린다. 저장하는 곳(UserContextService)에서도 한 번 더 막는다.
      */
     static com.jungwoo.project.memo.ai.consult.ConsultOut restrictConsult(
             com.jungwoo.project.memo.ai.consult.ConsultOut out, String userMessage, boolean untrustedTextShown) {
@@ -1285,8 +1319,9 @@ public class AiConversationService {
         }
         String said = userMessage == null ? "" : userMessage.replaceAll("\\s+", " ").strip();
         List<com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut> kept = out.memory().stream()
-                .filter(m -> m != null && m.quote() != null && !m.quote().isBlank()
+                .filter(m -> m != null && !m.retraction() && m.quote() != null && !m.quote().isBlank()
                         && said.contains(m.quote().replaceAll("\\s+", " ").strip()))
+                .map(com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut::withoutReplaces)
                 .toList();
         if (kept.size() < out.memory().size()) {
             log.info("자료 원문을 실은 턴이라 사용자 말에서 인용을 찾지 못한 기억 {}건을 저장하지 않음",
@@ -1586,10 +1621,12 @@ public class AiConversationService {
          */
         StringBuilder sb = new StringBuilder(period).append(" 계획 초안을 만들었어요. 항목 ")
                 .append(generated.items().size()).append("개, 합계 약 ").append(minutesText(proposed)).append(".");
-        if (PeriodPlanDraftGenerator.CONFIDENCE_ALL_DEFAULT.equals(generated.availabilityConfidenceSummary())) {
-            // 수업·약속은 이미 빼고 계산한다. 모르는 것은 "언제 공부할 수 있는가"다 — 일정이 없다고 말하면 방금 넣은 수업을 못 본 것처럼 읽힌다.
-            sb.append(" 공부할 수 있는 시간을 아직 몰라서, 수업·약속을 뺀 기본 시간대로 가정했어요 — 언제가 좋은지 알려 주면 맞춰요.");
-        }
+        /*
+         * (2026-12-07) "공부할 수 있는 시간을 아직 몰라서, 수업·약속을 뺀 기본 시간대로 가정했어요" 문장을 걷었다. 2026-11-29부터 언제·
+         * 얼마나 할지는 계획 AI가 대화·지금 시각·고정 일정을 보고 정한다 — 기본 시간대는 화면의 남는 시간 추정에만 쓰인다. 그래서
+         * "12시까지"라고 말한 대화에도 틀린 말이 붙었고, 이 답이 다음 계획의 [상담 기록]에 실려 계획 AI가 들은 시간을 모른다고 읽을 수
+         * 있었다. AI가 시간을 가정했으면 그 가정은 전략(assumptions)에 남는다.
+         */
         if (generated.strategy() != null && hasText(generated.strategy().goal())) {
             sb.append(" 목표: ").append(generated.strategy().goal().strip());
         }
@@ -1600,6 +1637,59 @@ public class AiConversationService {
         }
         sb.append(" 검토하고 확정해 주세요.");
         return sb.toString();
+    }
+
+    /** 연달아 질문으로 끝난 답변이 이 수에 이르면 이번 턴은 묻지 않고 답하게 한다. */
+    static final int QUESTION_STREAK_LIMIT = 2;
+
+    /**
+     * 직전까지 AI 답변이 몇 턴 연속 질문으로 끝났는가. 질문 카드가 저장돼 있거나 답변이 물음표로 끝나면 질문 턴이다.
+     * 읽지 못하면 0 — 이 블록이 없어도 답변은 간다.
+     */
+    private int questionStreak(Long conversationId, Long userId, Long requestMessageId) {
+        // 상담 부가 정보가 꺼진 구성(단위 테스트 등)에서는 앞선 답변을 읽지 않는다 — 근거 조회와 같은 기준이다.
+        if (consultTurnService == null) {
+            return 0;
+        }
+        try {
+            List<Boolean> asked = new ArrayList<>();
+            for (AiMessage m : aiMessageMapper.findRecentByConversationIdAndUserId(
+                    conversationId, userId, 12, requestMessageId)) {
+                if (m.getRole() != MessageRole.ASSISTANT) {
+                    continue;
+                }
+                com.jungwoo.project.memo.ai.consult.ConsultView view = consultTurnService.read(m.getConsultJson());
+                String content = m.getContent() == null ? "" : m.getContent().strip();
+                asked.add((view != null && view.question() != null) || content.endsWith("?"));
+            }
+            return trailingQuestionStreak(asked);
+        } catch (Exception e) {
+            log.warn("질문 흐름을 읽지 못했다: conversationId={}", conversationId);
+            return 0;
+        }
+    }
+
+    /** 오래된 것부터 놓인 "질문으로 끝났나" 목록에서, 끝에서부터 이어진 질문 턴 수. */
+    static int trailingQuestionStreak(List<Boolean> askedOldestFirst) {
+        int streak = 0;
+        for (int i = askedOldestFirst.size() - 1; i >= 0 && Boolean.TRUE.equals(askedOldestFirst.get(i)); i--) {
+            streak++;
+        }
+        return streak;
+    }
+
+    /** [질문 흐름] 블록. 연속 질문이 상한에 못 미치면 빈 문자열. */
+    static String questionStreakBlock(int streak) {
+        if (streak < QUESTION_STREAK_LIMIT) {
+            return "";
+        }
+        return """
+                [질문 흐름]
+                직전 %d턴의 답변이 연달아 질문으로 끝났다. 이번 턴은 질문하지 않는다(question은 null, reply를 질문으로 끝내지 않는다).
+                지금까지 들은 것과 [자료 확인 결과]로 구체적인 답을 준다 — 무엇을, 어떤 자료로, 어떤 순서로 할지. 모르는 부분은
+                가정으로 밝히고 진행한다. 사용자가 고쳐 말하면 그때 바꾼다.
+
+                """.formatted(streak);
     }
 
     /** [계획 합의 현황] + 다른 대화에서 확인된 것. 비어 있으면 빈 문자열. */
@@ -1888,7 +1978,7 @@ public class AiConversationService {
             }
             consult = consultTurnService.finish(conversation.getUserId(), conversation.getConversationId(),
                     requestMessageId, completion.assistantMessage().getMessageId(), request.getMessage(),
-                    consultOut, evidence, saidAt, conversation.getCourseId(), photoRef);
+                    consultOut, evidence, saidAt, conversation.getCourseId(), photoRef, !untrustedTextShown);
         }
 
         sink.onCompleted(new AiTurnCompletedPayload(

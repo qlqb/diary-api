@@ -73,8 +73,21 @@ public class ConsultTurnService {
     public ConsultView finish(Long userId, Long conversationId, Long userMessageId, Long assistantMessageId,
                               String userMessage, ConsultOut out, ConsultView.Evidence evidence,
                               java.time.LocalDateTime saidAt, Long courseId, UserContextService.PhotoRef photo) {
+        return finish(userId, conversationId, userMessageId, assistantMessageId, userMessage, out, evidence, saidAt,
+                courseId, photo, true);
+    }
+
+    /**
+     * @param allowReplace 자료 원문을 실은 턴이면 false — 옛 기억을 바꾸거나 거두지 않고 더하기만 한다(22번 §5 조건 3. 상담 출력
+     *                     거르기에서도 replaces를 지우지만 저장하는 곳에서 한 번 더 막는다)
+     */
+    public ConsultView finish(Long userId, Long conversationId, Long userMessageId, Long assistantMessageId,
+                              String userMessage, ConsultOut out, ConsultView.Evidence evidence,
+                              java.time.LocalDateTime saidAt, Long courseId, UserContextService.PhotoRef photo,
+                              boolean allowReplace) {
         try {
             List<ConsultView.Understanding> understanding = new ArrayList<>();
+            List<ConsultView.MemoryChange> changes = new ArrayList<>();
             if (out != null && out.memory() != null && !out.memory().isEmpty()) {
                 List<UserContextService.AutoSave> ops = new ArrayList<>();
                 for (ConsultOut.MemoryOut m : out.memory()) {
@@ -84,13 +97,21 @@ public class ConsultTurnService {
                     ops.add(new UserContextService.AutoSave(m.text(), evidence(m.evidenceType()), m.courseId(),
                             date(m.scopeStart()), date(m.scopeEnd()), m.quote(),
                             com.jungwoo.project.memo.ai.domain.FactKind.parse(m.kind()), m.topicId(), m.label(),
-                            m.help(), m.resolves()));
+                            m.help(), m.resolves(), m.replaces()));
                 }
-                for (UserContextResponse saved : userContextService.autoSave(userId, userMessageId, userMessage, ops,
-                        MAX_MEMORY_PER_TURN, saidAt, courseId, photo)) {
+                UserContextService.TurnSave turn = userContextService.saveTurn(userId, userMessageId, userMessage, ops,
+                        MAX_MEMORY_PER_TURN, saidAt, courseId, photo, allowReplace);
+                for (UserContextResponse saved : turn.saved()) {
                     understanding.add(new ConsultView.Understanding(String.valueOf(saved.getContextId()), "MEMORY",
                             saved.getContent(), saved.getEvidenceType().name(), scopeLabel(saved), true,
-                            saved.getFactKind() == null ? null : saved.getFactKind().name(), saved.getTopicTitle()));
+                            saved.getFactKind() == null ? null : saved.getFactKind().name(), saved.getTopicTitle(),
+                            saved.getScopeStart() == null ? null : saved.getScopeStart().toString(),
+                            saved.getScopeEnd() == null ? null : saved.getScopeEnd().toString()));
+                }
+                for (UserContextService.TurnChange c : turn.changes()) {
+                    changes.add(new ConsultView.MemoryChange(c.kind(), c.changeId(), c.oldContextId(),
+                            cut(c.oldText(), MAX_TEXT), c.newContextId(), cut(c.newText(), MAX_TEXT),
+                            period(c.newScopeStart(), c.newScopeEnd()), cut(c.quote(), MAX_TEXT)));
                 }
             }
             // 같은 말이 기억과 합의 양쪽에 남았으면 화면에는 한 번만 보인다(기억 쪽 — 바로 고칠 수 있다).
@@ -102,7 +123,7 @@ public class ConsultTurnService {
             }
 
             ConsultView view = new ConsultView(question(out, assistantMessageId), understanding, direction(out),
-                    activity(out), evidence);
+                    activity(out), evidence, changes.isEmpty() ? null : changes);
             if (view.isEmpty()) {
                 return null;
             }
@@ -313,15 +334,21 @@ public class ConsultTurnService {
         if (c.getCourseTitle() != null) {
             parts.add(c.getCourseTitle());
         }
-        if (c.getScopeStart() != null && c.getScopeEnd() != null) {
-            parts.add(period(c.getScopeStart(), c.getScopeEnd()));
+        String period = period(c.getScopeStart(), c.getScopeEnd());
+        if (period != null) {
+            parts.add(period);
         }
         return parts.isEmpty() ? null : String.join(" · ", parts);
     }
 
+    /** "12/7~12/13", 한쪽 끝만 있으면 "12/7~"·"~12/13", 기간이 없으면 null. */
     private static String period(LocalDate start, LocalDate end) {
-        String a = start.getMonthValue() + "/" + start.getDayOfMonth();
-        return start.equals(end) ? a : a + "~" + end.getMonthValue() + "/" + end.getDayOfMonth();
+        if (start == null && end == null) {
+            return null;
+        }
+        String a = start == null ? "" : start.getMonthValue() + "/" + start.getDayOfMonth();
+        String b = end == null ? "" : end.getMonthValue() + "/" + end.getDayOfMonth();
+        return start != null && start.equals(end) ? a : a + "~" + b;
     }
 
     private static ContextEvidenceType evidence(String raw) {

@@ -25,10 +25,28 @@ public record ChangeBundleView(Long bundleId, Long conversationId, Long sourceMe
                 replaced == null || replaced.isEmpty() ? null : List.copyOf(replaced));
     }
 
+    /**
+     * @param move 옮기기 항목이면 원래 자리와 새 자리(2026-12-05). 화면이 날짜별로 묶고 일정표에 겹쳐 그리는 데 쓴다. 다른 변경은 null
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Item(Long itemId, int seq, String opType, String targetKey, String summary, List<Integer> dependsOn,
                        String origin, boolean selected, String status, String checkCode, String checkMessage,
-                       boolean blocked, Map<String, Object> result) {
+                       boolean blocked, Map<String, Object> result, Move move) {
+    }
+
+    /** 할 일 옮기기의 원래 자리(검토 당시) → 새 자리. 적용한 뒤에도 그대로 남는다(검토 당시 값이라). */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Move(Long executionItemId, String title, Long courseId, Slot from, Slot to) {
+    }
+
+    /**
+     * @param date      yyyy-MM-dd
+     * @param startTime HH:mm. 시각 미정이면 null
+     * @param endTime   HH:mm. 자정에 끝나면 00:00
+     * @param minutes   그 자리의 분량(모르면 null)
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Slot(String date, String startTime, String endTime, Integer minutes) {
     }
 
     public List<Long> selectedIds() {

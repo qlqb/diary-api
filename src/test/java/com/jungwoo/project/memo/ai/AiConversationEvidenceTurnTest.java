@@ -131,7 +131,7 @@ class AiConversationEvidenceTurnTest {
         verify(ledger).toView(used.capture(), any());
         assertThat(used.getValue()).containsExactly("E1");
         verify(consultTurnService).finish(eq(USER_ID), eq(CONVERSATION_ID), eq(REQUEST_MESSAGE_ID), eq(201L), any(), any(),
-                any(ConsultView.Evidence.class), any(), any(), any());
+                any(ConsultView.Evidence.class), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
         assertThat(sink.completed.responseType()).isEqualTo(AiResponseType.CHAT);
     }
 
@@ -195,7 +195,8 @@ class AiConversationEvidenceTurnTest {
         RecordingSink sink = new RecordingSink();
         await(sink, service.streamAndComplete(prepared(), request("성적은 어떻게 매겨?"), sink));
 
-        verify(consultTurnService).finish(any(), any(), any(), any(), any(), any(), any(ConsultView.Evidence.class), any(), any(), any());
+        verify(consultTurnService).finish(any(), any(), any(), any(), any(), any(), any(ConsultView.Evidence.class), any(), any(), any(),
+                org.mockito.ArgumentMatchers.anyBoolean());
     }
 
     @Test
@@ -368,6 +369,30 @@ class AiConversationEvidenceTurnTest {
         assertThat(restricted.memory()).extracting(com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut::text)
                 .containsExactly("시험은 10/19부터");
         assertThat(AiConversationService.restrictConsult(consult, "아무 말", false)).isSameAs(consult);
+    }
+
+    @Test
+    void 보조_추출은_과목_사실만_대신하고_상담_모델의_목표_선호_제약은_남긴다() {
+        // (2026-12-06) 원문을 실은 턴에서 보조 추출이 상담 기억을 통째로 대신하던 때, 발화 한 줄만 본 추출이 계획 요청 조각을
+        // 목표·제약으로 영구 저장했다. 이제 추출은 과목 사실만 맡고, 나머지는 대화를 본 상담 모델의 것(인용 확인됨)이 남는다.
+        var consult = new com.jungwoo.project.memo.ai.consult.ConsultOut(null, null, List.of(
+                new com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut("시험 끝난 과목은 복습을 넣지 않는다", "STATED", null,
+                        "2026-12-07", "2026-12-13", "시험보고는 복습할 필요 없어", "PREFERENCE", null, null, null, null),
+                new com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut("자료구조 진도는 Unit 9까지", "STATED", 934L, null, null,
+                        "자료구조 9주차까지 나갔어", "PROGRESS", null, null, null, null)),
+                null);
+        var extracted = List.of(new com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut("자료구조 9주차까지 나갔어", "STATED",
+                934L, null, null, "자료구조 9주차까지 나갔어", "PROGRESS", null, null, null, null));
+
+        var merged = AiConversationService.mergeExtractedMemory(consult, extracted);
+
+        // 과목 사실은 추출 것이 먼저(한 턴 상한에 먼저 든다), 원문을 본 모델의 과목 사실은 버리고 선호는 남긴다.
+        assertThat(merged.memory()).extracting(com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut::text)
+                .containsExactly("자료구조 9주차까지 나갔어", "시험 끝난 과목은 복습을 넣지 않는다");
+        // 추출이 과목 사실을 하나도 못 뽑아도 상담 모델의 선호는 남고, 원문을 본 모델의 과목 사실은 쓰지 않는다.
+        assertThat(AiConversationService.mergeExtractedMemory(consult, List.of()).memory())
+                .extracting(com.jungwoo.project.memo.ai.consult.ConsultOut.MemoryOut::kind).containsExactly("PREFERENCE");
+        assertThat(AiConversationService.mergeExtractedMemory(null, List.of())).isNull();
     }
 
     @Test

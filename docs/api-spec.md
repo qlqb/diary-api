@@ -702,7 +702,7 @@ briefId, briefVersion            // 그때 읽은 상담 합의
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| POST | `/api/plans/proposals/{proposalId}/confirm` | 초안에 기존 항목 결정(REDUCE/MOVE/DROP, 전략의 KEEP)이 있으면 같은 `planKey`의 다음 `version`을 만든다. 기존 항목의 생성 출처는 그대로, 새 항목만 새 판. 조정 전용 초안도 확정된다. 응답 `PlanResponse.planKey`/`version` |
+| POST | `/api/plans/proposals/{proposalId}/confirm` | 초안에 기존 항목 결정(REDUCE/MOVE/DROP, 전략의 KEEP)이 있으면 같은 `planKey`의 다음 `version`을 만든다. 기존 항목의 생성 출처는 그대로, 새 항목만 새 판. 조정 전용 초안도 확정된다. 응답 `PlanResponse.planKey`/`version`. (2026-12-06) 요청의 `addedItems`(직접 만들기 요청 모양: title·scheduledDate·scheduledStartAt·scheduledEndAt·expectedMinutes)는 사용자가 초안에 직접 더한 항목 — 같은 트랜잭션에서 MANUAL 항목으로 만들어 같은 판에 넣는다(겹침 검사 없음, AI 항목을 전부 빼면 여전히 400) |
 | PUT | `/api/plans/proposals/{proposalId}/review-state` | 검토 상태 저장 `{version, title?, excludedProposalItemIds[], editedItems[], answers{}}`. 응답은 저장된 상태(version+1). 열린 초안만, version이 낡았으면 409 `E409_022`. 실행 데이터는 바뀌지 않는다 |
 | GET | `/api/plans/proposals/{proposalId}/draft` | 옛 id가 대체됐으면(다시 만들기·「이미 알아요」) 지금 열린 최신 초안을 돌려준다. `reviewState`를 함께 준다 |
 | POST | `/api/plans/drafts/{proposalId}/items:regenerate` | 요청이 저장된 초안(`requestContext.redraftable`)이면 같은 조건으로 다시 만들기로 간다(응답에 `previousDraft`) |
@@ -758,6 +758,9 @@ briefId, briefVersion            // 그때 읽은 상담 합의
 - 요청: `requestedAction`에 `PLAN_NOW` 추가. `answer: {questionId, choiceIds[], skipped}` — `message`가 비면 서버가 **저장된 질문의
   선택지 라벨**로 사용자 발화를 만든다(그 질문의 선택지가 아니면 400). `skipped=true`면 "이 질문은 건너뛸게요."
 - 요청 `focusExecutionItemId`(선택): 같이 공부 중인 실행 항목 id. AUTO 턴에서 서버가 그 항목의 할 일·완료 기준·시작 자료 위치를 컨텍스트에 싣는다. 내 항목이 아니거나, 지웠거나, 프로젝트 대화인데 그 프로젝트 항목이 아니면 오류 없이 무시한다. 응답은 달라지지 않는다.
+- 요청 `selectedExecutionItemIds`(선택, 배열)·`replanUntilDate`(선택, `YYYY-MM-DD`): 일정 탭의 일정표에서 사용자가 고른 실행 항목 id들과, 그것을 다시 배치할 기간의 끝(포함). AUTO 턴에서 서버가 그 항목들을 [일정표에서 고른 일정] 블록(항목 줄 + 기간 끝)으로 컨텍스트에 싣는다 — 도구 단계는 그 항목들만 그 기간 안에 다시 놓고 고르지 않은 일정은 건드리지 않는다. 내 항목이 아니거나 지운 것은 오류 없이 빠지고(빠진 개수만 블록에 적힌다), 한 번에 60개까지 싣는다. 응답은 달라지지 않는다.
+- 변경 묶음(`change_bundle.ready` 이벤트, `GET /api/ai/conversations/{id}/change-bundles`, `GET /api/ai/change-bundles/{id}`와 그 아래 `PUT …/selection`·`POST …/apply`·`…/refresh`·`…/dismiss`의 응답)의 항목에 `move`(2026-12-05, 옮기기 `EXECUTION_MOVE`일 때만): `{executionItemId, title, courseId?, from:{date, startTime?, endTime?, minutes?}, to:{date, startTime?, endTime?, minutes?}}`. 날짜는 `YYYY-MM-DD`, 시각은 `HH:mm`(자정에 끝나면 `00:00`), 시각 미정이면 시각이 빠진다. `from`은 검토 당시의 자리라 적용한 뒤에도 그대로다. 화면이 날짜별로 묶고 일정표에 겹쳐 그리는 데 쓴다 — 다른 변경에는 없고 `summary`만 있다.
+- 도구 단계의 한 턴 상한(2026-12-05 상향): 모델 호출 30회·도구 호출 200회·240초(`ai.consult.tools.*`), 턴 전체 모델 호출 36회·360초(`ai.consultation.turn-timeout-seconds`). 평소 요청은 닿지 않고, 같은 호출을 되풀이하는 이상 동작만 끊는다. 닿으면 그때까지의 결과로 답하고 답에 확인하지 못한 것을 나눠 말한다.
 - 응답(`message.completed` payload, 그리고 `GET …/messages`의 ASSISTANT 메시지): `consult`
   ```json
   { "question": { "id": "q-<assistantMessageId>", "text": "…", "why": null,
@@ -806,7 +809,7 @@ briefId, briefVersion            // 그때 읽은 상담 합의
 | GET | `/api/contexts` | `[{contextId, content, status, sourceType, evidenceType, courseId, courseTitle, topicId, scopeStart, scopeEnd, selfLevel, sourceMessageId, confirmedAt, updatedAt}]` |
 | PATCH | `/api/contexts/{id}` `{content}` | 고치기. 옛 행 SUPERSEDED, 새 행 STATED/USER_EDITED |
 | POST | `/api/contexts/{id}/confirm` | AI 추정을 확인(STATED로) |
-| DELETE | `/api/contexts/{id}` | 철회(WITHDRAWN). 같은 내용은 다시 저장되지 않는다 |
+| DELETE | `/api/contexts/{id}` | 철회(WITHDRAWN). 같은 내용은 다시 저장되지 않는다. 2026-12-07부터 화면 이름은 "다시 기억하지 않기" — "지우기"는 `POST /archive`(아래 Memory Lifespan) |
 
 변경 셋의 응답은 `{context, staleDraftIds[]}`. 이미 고쳤거나 지운 것이면 409 `E409_027`, 없으면 404 `E404_030`.
 
@@ -1049,3 +1052,115 @@ NONE(화면이 단원을 묻는다). `topics`는 바꾸기 선택지.
 - `items`는 이 부분에 연결된 초안 항목의 순번(0부터)이다.
 - `completion`·`notice`가 완료 표시를 정한다. 모델의 목표 문장은 "목표"로만 보인다.
 - `studyTime`은 범위 추출에서 확인된 시간을 예산·배치에 썼을 때만 있다. `until`은 `HH:mm` 또는 `24:00`이다.
+
+## Plan Experience — 자리 기록·첫머리 질문 (2026-11-20)
+
+계획 경험 개편(`docs/handoff/plan-experience-plan-2026-11-20.md`)에서 추가했다. 둘 다 읽기만 한다.
+
+### `POST /api/execution-items/slot-history`
+
+"이 과목을 이 시각의 자리에 놓으면, 지난 4주 같은 자리(요일·시간대)에서는 실제로 얼마나 했나." 자리 여러 개를 한 번에 묻느라 POST다.
+화면이 지금 보고 있는 배치(끌어 옮긴 자리 포함)를 보낸다 — 서버는 저장된 일정 미리보기를 읽지 않는다.
+
+요청:
+
+```json
+{ "slots": [ { "key": "1", "courseId": 14, "startAt": "2026-11-19T19:00:00", "plannedMinutes": 180 } ] }
+```
+
+- `slots` 최대 60개, 빈 요소 금지. `key`(필수, 64자 이하)는 응답과 짝짓는 값으로 서버가 해석하지 않는다. `startAt` 필수.
+  `plannedMinutes` 0~1440. 어기면 400.
+- `courseId`가 없으면 조회하지 않고 빈 기록을 돌려준다.
+
+응답(요청 순서대로):
+
+```json
+[ { "key": "1", "courseId": 14, "dayOfWeek": "THURSDAY", "band": "EVENING",
+    "from": "2026-10-22", "to": "2026-11-18",
+    "weeks": [ { "date": "2026-11-12", "plannedMinutes": 180, "actualMinutes": 120 } ],
+    "averageActualMinutes": 100, "underestimateCount": 4, "sizeMinutes": 120, "suggestedMinutes": 120 } ]
+```
+
+- `band`: 시작 시각 기준 `NIGHT`(00~06) · `MORNING`(06~12) · `AFTERNOON`(12~18) · `EVENING`(18~24).
+- 기간: 오늘(Asia/Seoul)을 뺀 지난 28일. 비교: 같은 과목·같은 요일·같은 시간대, 지운 조각은 뺀다.
+- 조각마다 최신 기록 1건(`recorded_at`, 같으면 기록 id 큰 쪽)을 고른 뒤, 실제 시간 있는 COMPLETED/PARTIAL만 쓴다.
+  같은 날 같은 자리의 조각은 하루로 합치고, 그중 하나라도 쓸 수 없는 기록이면 그날은 뺀다.
+- `underestimateCount`: 실제가 잡은 시간의 80% 미만이었던 날 수. 화면은 3 이상일 때만 관점 문장을 꺼낸다.
+- `sizeMinutes`: 자리 크기 = 정확한 평균(반올림 전)을 30분 단위로 올린 값. 평균 0이거나 기록이 없으면 null.
+  `suggestedMinutes`: 이번 `plannedMinutes`가 `sizeMinutes`보다 클 때만. 화면은 분량을 고칠 때마다 다시 부르지 않고 `sizeMinutes`로 다시 비교한다.
+- 기록이 없으면 `weeks: []`, 평균·크기·제안은 null(첫 주 처리는 미해결이라 빈 사실을 채우지 않는다).
+
+### `GET /api/ai/consult/opening-questions`
+
+계획 상담 첫머리 질문. AI를 부르지 않고 데이터에서 고른다. 다음 7일(오늘 포함)을 보고 아래 순서로 최대 3개.
+
+```json
+[ { "id": "overlap:3236:1235", "kind": "OVERLAP",
+    "question": "11/19(목) 약속 「치과 정기검진」 14:30~15:30, 반복 일정 「빅데이터분석 …」 13:00~15:45 — 시간이 겹쳐요. 그날은 어떻게 하실 건가요?",
+    "choices": [ { "label": "약속 쪽으로 갈게요", "message": "11/19(목) 「치과 정기검진」 약속과 「…」 일정이 겹치는데, 그날은 약속 쪽으로 갈게요." } ] } ]
+```
+
+- `OVERLAP`: 약속과 반복 일정이 겹친 구간 중 아직 끝나지 않은 가장 이른 것.
+- `DEADLINE`: 7일 안 마감인 미완료 과제 중 가장 이른 것(마감 시각이 있으면 시각까지 보고, 지난 마감은 묻지 않는다).
+- `STUDY_TIME`: 다음 7일 비어 있는 시간(초안과 같은 `AvailabilityEstimateService` 계산)이 60분 이상이면. 선택지는 비어 있는 시간의 약 15%·30%와 "직접 말할게요".
+- `choices[].message`: 화면이 입력창에 채우는 문장(사용자가 확인하고 보낸다). null이면 "직접 말하기" — 입력창만 연다.
+- 한 출처(반복 일정·약속·과제·가용 시간)를 못 읽어도 나머지 질문은 낸다. 질문이 없으면 `[]`.
+
+
+## Memory Lifespan — 기억의 수명·변경 이력·되살리기 (2026-12-07)
+
+설계 `docs/product/22-memory-lifespan.md`(§5 교체·거두기, §7 이력·되살리기, §11 백그라운드 정리, §12 화면).
+마이그레이션 `docs/sql/2026-12-07-memory-lifespan.sql`.
+
+### `/api/contexts` 추가
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| POST | `/api/contexts/{id}/archive` | 지우기 = 이것만 보관(ARCHIVED). 같은 말을 다시 하면 다시 기억한다. 응답은 다른 변경과 같은 `{context, staleDraftIds[]}` |
+| GET | `/api/contexts/changes?days=&limit=` | 있던 기억이 바뀐 일, 새것부터. `days` 기본 14·최대 90, `limit` 기본 50·최대 100 |
+| POST | `/api/contexts/changes/{changeId}/restore` | 되살리기. 그 기억의 마지막 변경만(묶음은 함께) |
+
+`GET /changes`의 각 항목:
+
+```json
+{ "changeId": 12, "action": "REPLACED", "actor": "CONSULT", "createdAt": "2026-12-07T10:00:00", "undoneAt": null,
+  "contextId": 119, "content": "옛 기억 문장", "status": "SUPERSEDED", "courseId": null, "courseTitle": null,
+  "newContextId": 120, "newContent": "새 기억 문장", "newStatus": "ACTIVE", "newCreated": true,
+  "prevScopeStart": null, "prevScopeEnd": null, "newScopeStart": null, "newScopeEnd": null,
+  "reason": null, "runId": null, "restorable": true }
+```
+
+- `action`: REPLACED(교체) · SCOPED(정리가 기간을 붙임) · ARCHIVED(보관 — 거두기·정리·지우기) · WITHDRAWN(다시 기억하지 않기).
+  `actor`: CONSULT(상담 턴) · CLEANUP(백그라운드 정리) · USER(기억 화면).
+- `reason`: 정리는 AI가 쓴 한 문장, 거두기는 사용자 인용. `runId`: 정리 실행 번호. `restorable`: 지금 되살릴 수 있는지(화면의 버튼 표시용 —
+  누를 때 서버가 다시 판정한다).
+
+`POST /changes/{changeId}/restore` 응답:
+
+```json
+{ "changeId": 12, "context": { "contextId": 119, "...": "되살린 기억(UserContextResponse)" },
+  "archivedContextId": 120, "undoneChangeIds": [12, 13] }
+```
+
+- `archivedContextId`: 이 교체로 생긴 새 기억을 함께 보관했으면 그 번호, 아니면 null.
+- `undoneChangeIds`: 함께 되돌린 이력 번호. 새 기억 하나가 여러 기억을 바꾼 교체(같은 `newContextId`, `newCreated: true`)는 한 묶음으로
+  함께 되돌린다. 화면은 이 번호의 줄을 모두 "되돌렸어요"로 바꾼다.
+- 남의 것·없는 번호는 404 `E404_035`. 되살릴 수 없으면 409 `E409_056`이고 아무것도 바꾸지 않는다. `details.reason`:
+  `UNDONE`(이미 되돌림) · `CHANGED_SINCE`(그 뒤 판·상태가 바뀜) · `LATER_CHANGE`(그 뒤 이력이 있음) · `DUPLICATE`(같은 말이 살아 있음) ·
+  `CURRENT_EXISTS`(현재 진도·시험 범위가 있음) · `WITHDRAWN_BLOCK`(다시 기억하지 않기에 막힘) · `UNSUPPORTED`(되살릴 수 없는 이력).
+
+### 상담 턴
+
+- 모델 출력 `consult.memory[]`에 `replaces`(바꾸거나 거둘 [장기 컨텍스트]의 기억 번호, 정수 또는 null). `text`가 null이고 `replaces`·`quote`가
+  있으면 거두기다. 서버가 범위·순서·인용 조건을 확인한다(22번 §5). 자료 원문을 실은 턴은 `replaces`를 지우고 거두기 줄을 버린다.
+- 모델 출력에서 `consult.contextChanges`(승인 카드 후보)를 뺐다. 이미 떠 있는 후보의 승인·거절 API는 그대로다.
+- 완료 이벤트의 `consult.changes[]`: 이번 턴에 있던 기억이 어떻게 됐나(서버가 실제로 한 결과).
+  `{kind: REPLACED|KEPT_BOTH|ARCHIVED, changeId, oldContextId, oldText, newContextId, newText, newScopeLabel, quote}` — `changeId`는
+  [되돌리기]가 쓰고 둘 다 남김(KEPT_BOTH)이면 없다. `newScopeLabel`은 "12/7~12/13" 같은 기간 표시.
+
+### 설정
+
+- `memory.cleanup.worker.enabled`(기본 true, 환경 변수 `MEMORY_CLEANUP_WORKER_ENABLED`), `memory.cleanup.worker.poll-ms` 60000,
+  `memory.cleanup.quiet-minutes` 30, `memory.cleanup.failure-backoff-minutes` 30, `memory.cleanup.daily-limit` 30, `memory.cleanup.lease-seconds` 600.
+- `ai.memory.cleanup-model`(기본 gpt-5.6-sol, 비면 대화 모델), `ai.memory.cleanup-max-completion-tokens` 16000,
+  `ai.memory.cleanup-timeout-seconds` 300. 사용 기록 기능 `MEMORY_CLEANUP`(상담 한도 미포함).

@@ -45,10 +45,14 @@ public final class TurnWorkspace {
     /** 도구 결과 원문(잘라서). 답변 단계가 제목·시각·원인을 그대로 근거로 쓴다. */
     private final List<String> details = new ArrayList<>();
     private int detailChars;
-    /** (2026-11-28) 예전에는 결과 하나 1500자·전체 6000자·확인 목록 20개였다. 답변 단계가 근거를 잃지 않게 두 배로 올렸다. */
-    static final int MAX_DETAIL_CHARS = 12000;
-    static final int MAX_DETAIL_PER_RESULT = 3000;
-    static final int MAX_CHECKED = 40;
+    /**
+     * (2026-11-28) 예전에는 결과 하나 1500자·전체 6000자·확인 목록 20개였다. 답변 단계가 근거를 잃지 않게 두 배로 올렸다.
+     * (2026-12-05) 도구 호출 상한을 200회로 올리면서 같이 올렸다(12000자·3000자·40개 → 60000자·8000자·300개) — 도구를 많이 쓴
+     * 턴에서 뒤쪽 결과가 답변 단계에 실리지 못하는 일이 없게.
+     */
+    static final int MAX_DETAIL_CHARS = 60000;
+    static final int MAX_DETAIL_PER_RESULT = 8000;
+    static final int MAX_CHECKED = 300;
 
     /**
      * @param no       모델과 화면이 쓰는 번호(1부터)

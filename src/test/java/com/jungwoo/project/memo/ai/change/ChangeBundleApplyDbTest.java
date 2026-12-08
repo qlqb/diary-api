@@ -17,6 +17,7 @@ import com.jungwoo.project.memo.execution.ExecutionItemService;
 import com.jungwoo.project.memo.execution.ai.ExecutionChangeModule;
 import com.jungwoo.project.memo.execution.domain.ExecutionItem;
 import com.jungwoo.project.memo.execution.domain.ExecutionStatus;
+import com.jungwoo.project.memo.execution.domain.PlacementType;
 import com.jungwoo.project.memo.execution.dto.ExecutionItemCreateRequest;
 import com.jungwoo.project.memo.routine.RoutineOccurrenceService;
 import com.jungwoo.project.memo.routine.RoutineService;
@@ -352,6 +353,47 @@ class ChangeBundleApplyDbTest {
     }
 
     @Test
+    void 시각_미정_할_일에_시각을_붙여_옮기면_가정_상태와_적용_후가_같고_시각이_정해진_항목이_된다() {
+        // (2026-12-05) 예전에는 확인에서 "시각이 없는 할 일에는 시각을 붙여 옮길 수 없어요"로 거절했다.
+        String day = "'" + DAY + "'";
+        fixtureCleanup.add("DELETE FROM execution_item_events WHERE user_id = " + FIXTURE + " AND execution_item_id IN "
+                + "(SELECT execution_item_id FROM execution_items WHERE scheduled_date = " + day + ")");
+        fixtureCleanup.add("DELETE FROM execution_items WHERE user_id = " + FIXTURE + " AND scheduled_date = " + day);
+        Long id = executionItemService.create(FIXTURE, ExecutionItemCreateRequest.builder().title("트리 복습 (남은 분량)")
+                .scheduledDate(DAY).expectedMinutes(41).build()).getExecutionItemId();
+        ExecutionItem before = executionItemMapper.findByIdAndUserId(id, FIXTURE);
+        assertThat(before.getPlacementType()).isEqualTo(PlacementType.DATE_ONLY);
+
+        ChangeOp move = checkedAs(FIXTURE, new ExecutionChangeModule.MoveItem(before, DAY, LocalTime.of(14, 0), LocalTime.of(14, 45)));
+        ChangeBundleView view = bundles.create(FIXTURE, CONVERSATION, 1L, List.of(item(move)));
+        // (2026-12-05) 화면이 날짜별로 묶고 일정표에 겹쳐 그리도록 원래 자리 → 새 자리를 같이 내려 준다
+        ChangeBundleView.Move shown = view.items().get(0).move();
+        assertThat(shown.executionItemId()).isEqualTo(id);
+        assertThat(shown.title()).isEqualTo("트리 복습 (남은 분량)");
+        assertThat(shown.from()).isEqualTo(new ChangeBundleView.Slot(DAY.toString(), null, null, 41));
+        assertThat(shown.to()).isEqualTo(new ChangeBundleView.Slot(DAY.toString(), "14:00", "14:45", 45));
+
+        Scenario hypo = bundles.scenario(FIXTURE, view.bundleId(), null);
+        ExecutionItem projected = hypo.execution().apply(executionItemMapper.findByUserIdAndPlanningRange(FIXTURE, DAY, DAY),
+                i -> DAY.equals(i.getScheduledDate())).stream().filter(i -> i.getExecutionItemId().equals(id)).findFirst().orElseThrow();
+
+        ChangeBundleView applied = bundles.apply(FIXTURE, view.bundleId(),
+                new ChangeBundleService.ApplyCommand(view.revision(), view.selectedIds(), "k-attach-time"));
+        // 적용한 뒤에도 카드는 검토 당시의 원래 자리 → 새 자리를 그대로 보여 준다
+        assertThat(applied.items().get(0).move()).isEqualTo(shown);
+
+        ExecutionItem after = executionItemMapper.findByIdAndUserId(id, FIXTURE);
+        assertThat(after.getPlacementType()).isEqualTo(PlacementType.TIME_FIXED);
+        assertThat(after.getScheduledStartAt()).isEqualTo(DAY.atTime(14, 0));
+        assertThat(after.getScheduledEndAt()).isEqualTo(DAY.atTime(14, 45));
+        assertThat(after.getExpectedMinutes()).isEqualTo(45); // 길이는 새 구간이 정한다
+        assertThat(projected).extracting(ExecutionItem::getPlacementType, ExecutionItem::getScheduledDate,
+                        ExecutionItem::getScheduledStartAt, ExecutionItem::getScheduledEndAt, ExecutionItem::getExpectedMinutes)
+                .containsExactly(after.getPlacementType(), after.getScheduledDate(), after.getScheduledStartAt(),
+                        after.getScheduledEndAt(), after.getExpectedMinutes());
+    }
+
+    @Test
     void 과제_마감_정정은_사용자_확정으로_남는다() {
         AssignmentRequests.Create create = new AssignmentRequests.Create();
         create.setTitle("JSP 과제(변경 묶음 테스트)");
@@ -362,6 +404,7 @@ class ChangeBundleApplyDbTest {
         CourseAssignment before = assignmentMapper.findByIdAndUserId(id, FIXTURE);
         ChangeOp due = checkedAs(FIXTURE, new AssignmentChangeModule.SetDue(before, DueKind.DATE, DAY.plusDays(1), null));
         ChangeBundleView view = bundles.create(FIXTURE, CONVERSATION, 1L, List.of(item(due)));
+        assertThat(view.items().get(0).move()).isNull(); // 옮기기가 아닌 변경에는 자리 정보가 없다
         assertThat(assignmentMapper.findByIdAndUserId(id, FIXTURE).getDueDate()).isEqualTo(DAY); // 적용 전 원본 그대로
 
         bundles.apply(FIXTURE, view.bundleId(), new ChangeBundleService.ApplyCommand(view.revision(), view.selectedIds(), "k-due"));

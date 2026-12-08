@@ -54,19 +54,23 @@ public class ConsultToolLoop {
     /*
      * (2026-11-28) 예전에는 모델 호출 5회·도구 호출 12회·60초·출력 1500토큰이었다. 상한에 걸려 도구 단계가 미완료로 끝나는
      * 일을 줄이려고 8회·20회·90초·2500토큰으로 올렸다. 턴 전체 상한은 AiConversationService.MAX_MODEL_CALLS_PER_TURN이 따로 본다.
+     *
+     * (2026-12-05) 30회·200회·240초·12000토큰으로 크게 올렸다. 일정표에서 고른 21개를 다시 배치해 달라는 요청이 도구 호출 20회에
+     * 걸려 18개만 제안됐다(그 턴은 모델 3회·11초였다 — 시간이나 비용이 아니라 횟수에 걸렸다). 이 상한은 평소 요청을 재단하는
+     * 값이 아니라, 같은 호출을 끝없이 되풀이하는 것 같은 이상 동작만 끊는 안전장치다.
      */
     /** 도구 단계의 모델 호출 상한. */
-    @Value("${ai.consult.tools.max-model-calls:8}")
-    private int maxModelCalls = 8;
+    @Value("${ai.consult.tools.max-model-calls:30}")
+    private int maxModelCalls = 30;
 
-    @Value("${ai.consult.tools.max-tool-calls:20}")
-    private int maxToolCalls = 20;
+    @Value("${ai.consult.tools.max-tool-calls:200}")
+    private int maxToolCalls = 200;
 
-    @Value("${ai.consult.tools.max-seconds:90}")
-    private int maxSeconds = 90;
+    @Value("${ai.consult.tools.max-seconds:240}")
+    private int maxSeconds = 240;
 
-    /** 도구 단계 한 번의 모델 출력 토큰 상한. */
-    static final int MAX_COMPLETION_TOKENS = 2500;
+    /** 도구 단계 한 번의 모델 출력 토큰 상한(변경 제안 하나가 50토큰쯤이다 — 한 번에 200개를 올려도 남는다). */
+    static final int MAX_COMPLETION_TOKENS = 12000;
 
     @Value("${ai.consult.tools.enabled:true}")
     private boolean enabled = true;
@@ -104,6 +108,8 @@ public class ConsultToolLoop {
               줄여서 다시 배치해줘")은 계획 초안이 아니라 여기서 처리한다 — find_tasks로 대상을 확인하고, 다시 놓을 항목마다 EXECUTION_MOVE로
               새 시각을 제안한다(길이를 줄이려면 startTime~endTime을 짧게 잡는다). 사용자가 말한 시간 끝까지 쓰고, 그 범위에 든 항목은 지난 것만이
               아니라 뒤에 잡힌 것도 함께 다시 놓는다.
+            - 컨텍스트에 [일정표에서 고른 일정]이 있으면 사용자가 화면에서 직접 고른 대상이다 — find_tasks로 다시 찾지 않고 그 항목들만
+              EXECUTION_MOVE로 "다시 배치할 기간" 안의 빈 시간에 다시 놓는다. 고르지 않은 일정은 옮기지 않고, 그 시간은 차 있는 것으로 본다.
             - [적용 전 변경]에 있는 변경은 이미 제안돼 있다 — 같은 변경을 그대로 다시 제안하지 않는다. 계획 시간을 계산할 때는 그 변경이 적용된
               것으로 가정해도 된다(계획 초안은 그 변경을 가정해 만들어지고, 계획을 확정하면 함께 적용된다). 다만 사용자가 그 일정을 다르게
               다시 잡아 달라고 하면 새로 제안한다 — 새 제안이 이전 제안 묶음을 대체한다(도구 결과가 함께 닫히는 변경을 알려 준다).

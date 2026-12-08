@@ -30,4 +30,10 @@ public interface ChangeOp {
     default List<LocalDate> affectedDates() {
         return List.of();
     }
+
+    /** 할 일을 다른 자리로 옮기는 변경이면 원래 자리와 새 자리(화면이 일정표에 겹쳐 그린다). 아니면 null. */
+    @JsonIgnore
+    default ChangeBundleView.Move move() {
+        return null;
+    }
 }

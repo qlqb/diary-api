@@ -102,7 +102,7 @@ class ConsultToolLoopTest {
         assertThat(ws.limitNotes()).isEmpty();
     }
 
-    /* (2026-11-28) 도구 단계 모델 호출 상한을 5회에서 8회로 올렸다. */
+    /* (2026-11-28) 도구 단계 모델 호출 상한을 5회에서 8회로, (2026-12-05) 30회로 올렸다. */
     @Test
     void 모델_호출_상한에_닿으면_멈추고_미완료로_남긴다() {
         ChatModel model = mock(ChatModel.class);
@@ -111,24 +111,39 @@ class ConsultToolLoopTest {
 
         TurnWorkspace ws = loop(model, List.of(a)).run(ws(), "ctx", "msg", null);
 
-        assertThat(ws.modelCalls()).isEqualTo(8);
+        assertThat(ws.modelCalls()).isEqualTo(30);
         assertThat(ws.limitNotes()).anyMatch(n -> n.contains("모델 호출 상한"));
         assertThat(ConsultToolLoop.answerBlock(ws)).contains("미완료").contains("확인한 것과 확인하지 못한 것");
     }
 
-    /* (2026-11-28) 도구 호출 상한을 12회에서 20회로 올렸다. */
+    /* (2026-11-28) 도구 호출 상한을 12회에서 20회로, (2026-12-05) 200회로 올렸다. */
     @Test
     void 도구_호출_상한을_넘는_호출은_실행하지_않는다() {
         ChatModel model = mock(ChatModel.class);
-        String[] many = new String[21];
+        String[] many = new String[201];
         java.util.Arrays.fill(many, "a");
         when(model.call(any(Prompt.class))).thenReturn(toolCalls(many), done());
         CountingTool a = new CountingTool("a", null);
 
         TurnWorkspace ws = loop(model, List.of(a)).run(ws(), "ctx", "msg", null);
 
-        assertThat(a.calls.get()).isEqualTo(20);
+        assertThat(a.calls.get()).isEqualTo(200);
         assertThat(ws.limitNotes()).anyMatch(n -> n.contains("도구 호출 상한"));
+    }
+
+    /* (2026-12-05) 일정표에서 고른 21개 재배치가 예전 상한(20회)에 걸려 18개만 제안됐다 — 그 크기의 요청은 상한에 닿지 않는다. */
+    @Test
+    void 한_번에_수십_개를_제안해도_상한에_닿지_않는다() {
+        ChatModel model = mock(ChatModel.class);
+        String[] many = new String[60];
+        java.util.Arrays.fill(many, "a");
+        when(model.call(any(Prompt.class))).thenReturn(toolCalls("a", "a"), toolCalls(many), done());
+        CountingTool a = new CountingTool("a", null);
+
+        TurnWorkspace ws = loop(model, List.of(a)).run(ws(), "ctx", "msg", null);
+
+        assertThat(a.calls.get()).isEqualTo(62);
+        assertThat(ws.limitNotes()).isEmpty();
     }
 
     @Test

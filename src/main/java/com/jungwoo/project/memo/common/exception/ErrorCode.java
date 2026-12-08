@@ -113,6 +113,8 @@ public enum ErrorCode {
     COMMITMENT_NOT_FOUND(HttpStatus.NOT_FOUND, "E404_021", "약속을 찾을 수 없습니다"),
     SCHEDULE_SUGGESTION_NOT_FOUND(HttpStatus.NOT_FOUND, "E404_022", "일정 후보를 찾을 수 없습니다"),
     CHANGE_BUNDLE_NOT_FOUND(HttpStatus.NOT_FOUND, "E404_034", "변경 묶음을 찾을 수 없습니다"),
+    /** 기억 변경 이력(user_context_changes)의 한 줄. 남의 것이거나 없는 번호. */
+    CONTEXT_CHANGE_NOT_FOUND(HttpStatus.NOT_FOUND, "E404_035", "바뀐 기억 기록을 찾을 수 없습니다"),
     /*
      * 메타데이터는 ACTIVE인데 디스크에 원본이 없는 상태. 업로드/삭제 규칙상 정상적으로는
      * 생기지 않지만(고아 파일은 반대 방향으로만 남는다), 파일을 직접 열어 주는 경로가
@@ -229,6 +231,12 @@ public enum ErrorCode {
     /** 「이전 초안으로」: 지금 초안이 그 초안을 대체한 것이 아니거나, 어느 한쪽이 이미 확정·폐기·만료됐다. */
     PLAN_DRAFT_REINSTATE_UNAVAILABLE(HttpStatus.CONFLICT, "E409_055",
             "이전 초안으로 되돌릴 수 없어요. 이미 확정했거나 다른 초안으로 바뀌었어요"),
+    /**
+     * 기억 되살리기(22번 §7): 이미 되돌렸거나, 그 기억이 그 뒤에 또 바뀌었거나(마지막 변경만 되돌린다), 되살리면 같은 기억이 둘이 되거나
+     * "다시 기억하지 않기"에 막힌 내용이다. details.reason에 이유 코드.
+     */
+    CONTEXT_RESTORE_UNAVAILABLE(HttpStatus.CONFLICT, "E409_056",
+            "이 기억은 되돌릴 수 없어요. 그 뒤에 또 바뀌었거나, 이미 되돌렸거나, 같은 내용이 이미 있어요"),
 
     // ===== 410 Gone =====
     MATERIAL_ORIGINAL_REMOVED(HttpStatus.GONE, "E410_001", "원본 사진은 지워졌어요(읽은 글은 남아 있어요)"),

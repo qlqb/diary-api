@@ -14,6 +14,8 @@ import com.jungwoo.project.memo.common.exception.NotFoundException;
 import com.jungwoo.project.memo.course.CourseMapper;
 import com.jungwoo.project.memo.course.domain.Course;
 import com.jungwoo.project.memo.execution.ExecutionItemMapper;
+import com.jungwoo.project.memo.execution.ExecutionItemService;
+import com.jungwoo.project.memo.execution.dto.ExecutionItemCreateRequest;
 import com.jungwoo.project.memo.execution.domain.ExecutionItem;
 import com.jungwoo.project.memo.execution.domain.ExecutionStatus;
 import com.jungwoo.project.memo.execution.domain.PlacementType;
@@ -61,6 +63,7 @@ public class PlanConfirmService {
 
     private static final int MAX_PLAN_DAYS = 31;
     static final String CONTINUED_REASON = "이전 판에서 이어짐";
+    static final String ADDED_REASON = "직접 더함";
 
     private final AiProposalService aiProposalService;
     private final AiProposalMapper aiProposalMapper;
@@ -70,6 +73,7 @@ public class PlanConfirmService {
     private final ExecutionItemMapper executionItemMapper;
     private final CourseMapper courseMapper;
     private final PlanConfirmScheduleGuard scheduleGuard;
+    private final ExecutionItemService executionItemService;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.jungwoo.project.memo.ai.change.PlanScenarioService planScenarioService;
@@ -151,6 +155,21 @@ public class PlanConfirmService {
                 deadlines.put(item.getCreatedItemId(), deadline);
             }
         }
+        // 1-1. 사용자가 초안에 직접 더한 항목. 직접 만들기와 같은 경로로 만들고(출처 MANUAL·CREATED 이벤트) 새 항목으로 센다 —
+        //      그래서 아래에서 이 판의 출처(plan_version_id)와 스냅샷에 함께 들어간다. 겹침 검사는 하지 않는다: 미리보기가 정한
+        //      시각이 아니라 사용자가 격자를 보고 직접 놓은 자리다.
+        Set<Long> addedIds = new LinkedHashSet<>();
+        for (ExecutionItemCreateRequest added : request.getAddedItems() == null
+                ? List.<ExecutionItemCreateRequest>of() : request.getAddedItems()) {
+            if (added == null || added.getTitle() == null || added.getTitle().isBlank() || added.getScheduledDate() == null) {
+                throw new BadRequestException(ErrorCode.INVALID_INPUT_VALUE);
+            }
+            added.setTitle(added.getTitle().strip());
+            Long id = executionItemService.create(userId, added).getExecutionItemId();
+            addedIds.add(id);
+            createdIds.add(id);
+        }
+
         if (createdIds.isEmpty() && adjustedIds.isEmpty()) {
             throw new BadRequestException(ErrorCode.INVALID_PROPOSAL_ITEM_SELECTION);
         }
@@ -212,7 +231,8 @@ public class PlanConfirmService {
             // courseId가 null인 항목("기타" 그룹)도 있으므로 null 키로 조회하지 않는다.
             String courseTitle = item.getCourseId() != null ? courseTitles.get(item.getCourseId()) : null;
             boolean isNew = createdIds.contains(item.getExecutionItemId());
-            String reason = isNew ? item.getDescription()
+            String reason = addedIds.contains(item.getExecutionItemId()) ? ADDED_REASON
+                    : isNew ? item.getDescription()
                     : continuingReasons.getOrDefault(item.getExecutionItemId(), CONTINUED_REASON);
             snapshotItems.add(snapshotCodec.toSnapshotItem(item, courseTitle, reason));
         }
@@ -257,10 +277,10 @@ public class PlanConfirmService {
         }
 
         log.info("계획 확정: userId={}, planVersionId={}, planKey={} v{}, proposalId={}, {}~{}, 새 항목={}개, 조정={}개(보류 {}개), "
-                        + "스냅샷={}개, intensity={}, target={}분",
+                        + "직접 더함={}개, 스냅샷={}개, intensity={}, target={}분",
                 userId, planVersion.getPlanVersionId(), planVersion.getPlanKey(), planVersion.getVersion(), proposalId,
                 planVersion.getStartDate(), planVersion.getEndDate(), createdIds.size(), adjustedIds.size(), heldIds.size(),
-                snapshotItems.size(), planVersion.getIntensity(), planVersion.getTargetMinutes());
+                addedIds.size(), snapshotItems.size(), planVersion.getIntensity(), planVersion.getTargetMinutes());
         return planVersion;
     }
 

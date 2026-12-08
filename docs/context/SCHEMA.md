@@ -145,8 +145,19 @@
 
 ### user_contexts
 AI가 이해한 내 상황(진도·시험 범위·도움 요청 등). 출처·근거 유형, 낡음(STALE) 관리 · `2026-08-07-context-change-suggestions`
-- 열: context_id, content, status(ACTIVE|STALE|SUPERSEDED|ARCHIVED|WITHDRAWN), source_type(USER_CONFIRMED|AI_SUGGESTION_APPROVED|CONSULT_AUTO|USER_EDITED|SELF_CHECK), source_message_id, supersedes_context_id, confirmed_at, evidence_type(STATED|SELF_REPORT|OBSERVED|INFERRED), course_id, topic_id, section_id, scope_start, scope_end, self_level, withdrawn_at, topic_photo_id, fact_kind, fact_label, help_level, said_at, content_key
+- 열: context_id, content, status(ACTIVE|STALE|SUPERSEDED|ARCHIVED|WITHDRAWN), source_type(USER_CONFIRMED|AI_SUGGESTION_APPROVED|CONSULT_AUTO|USER_EDITED|SELF_CHECK), source_message_id, supersedes_context_id, confirmed_at, evidence_type(STATED|SELF_REPORT|OBSERVED|INFERRED), course_id, topic_id, section_id, scope_start, scope_end, self_level, withdrawn_at, topic_photo_id, fact_kind, fact_label, help_level, said_at, content_key, version, cleanup_checked_version, first_source_message_id
+- version: 행이 바뀔 때마다 +1(매퍼 UPDATE마다, 정리 확인 기록만 예외) — 정리·되돌리기의 낙관적 검사. cleanup_checked_version ≠ version(또는 NULL)이면 정리 대상 · `2026-12-07-memory-lifespan`
 - IX(user_id,status) · 참조: course_id→courses, topic_id→course_topics, section_id→material_sections
+
+### user_context_changes
+있던 기억이 바뀐 일의 이력(새로 더한 기억은 남기지 않는다). 행 삭제 없음, 되돌리면 undone_at만 · `2026-12-07-memory-lifespan`
+- 열: change_id, context_id, new_context_id, new_created, action(REPLACED|SCOPED|ARCHIVED|WITHDRAWN), actor(CONSULT|CLEANUP|USER), prev_status(ACTIVE|STALE), prev_scope_start, prev_scope_end, new_scope_start, new_scope_end, context_version, new_context_version, reason, source_message_id, run_id, undone_at
+- IX(user_id,created_at) IX(user_id,context_id) IX(user_id,new_context_id) IX(run_id) · 참조: context_id·new_context_id→user_contexts, run_id→memory_cleanup_runs
+
+### memory_cleanup_runs
+백그라운드 기억 정리 실행(사용자당 열린 실행 하나, 임대 토큰) · `2026-12-07-memory-lifespan`
+- 열: run_id, status(RUNNING|DONE|FAILED), open_guard(생성 열: RUNNING이면 1), lease_owner, lease_until, lease_token, candidate_count, reference_count, change_count, decisions_json, model, error_code, error_message, started_at, finished_at
+- UK(user_id,open_guard) IX(user_id,status,run_id) IX(status,lease_until)
 
 ## 프로젝트·학습
 

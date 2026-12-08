@@ -197,10 +197,42 @@ public class ExecutionChangeModule implements ChangeModule {
             return out;
         }
 
+        /** 원래 자리(검토 당시) → 새 자리. 시각을 주지 않은 이동은 시각이 그대로 따라간다(project와 같은 규칙). */
+        @Override
+        public com.jungwoo.project.memo.ai.change.ChangeBundleView.Move move() {
+            if (before == null || toDate == null || before.getScheduledDate() == null) {
+                return null;
+            }
+            LocalTime fromStart = before.getScheduledStartAt() == null ? null : before.getScheduledStartAt().toLocalTime();
+            LocalTime fromEnd = before.getScheduledEndAt() == null ? null : before.getScheduledEndAt().toLocalTime();
+            LocalTime toStart = startTime != null ? startTime : fromStart;
+            LocalTime toEnd = startTime != null ? endTime : fromEnd;
+            Integer toMinutes = before.getExpectedMinutes();
+            if (startTime != null && endTime != null) {
+                int minutes = (int) java.time.Duration.between(startTime, endTime).toMinutes();
+                toMinutes = minutes > 0 ? minutes : minutes + 24 * 60;
+            }
+            return new com.jungwoo.project.memo.ai.change.ChangeBundleView.Move(before.getExecutionItemId(),
+                    before.getTitle(), before.getCourseId(),
+                    new com.jungwoo.project.memo.ai.change.ChangeBundleView.Slot(before.getScheduledDate().toString(),
+                            hhmm(fromStart), hhmm(fromEnd), before.getExpectedMinutes()),
+                    new com.jungwoo.project.memo.ai.change.ChangeBundleView.Slot(toDate.toString(), hhmm(toStart),
+                            hhmm(toEnd), toMinutes));
+        }
+
+        private static String hhmm(LocalTime t) {
+            return t == null ? null : String.format("%02d:%02d", t.getHour(), t.getMinute());
+        }
+
         public void project(Scenario.Builder s) {
             s.execution().put(changed(before, i -> {
                 i.setScheduledDate(toDate);
-                if (before.getPlacementType() == PlacementType.TIME_FIXED) {
+                // 시각이 없는 할 일에 시각을 주면 이 이동으로 시각이 정해진 항목이 된다(서비스의 move와 같은 규칙).
+                boolean attachTime = startTime != null && before.getPlacementType() == PlacementType.DATE_ONLY;
+                if (attachTime) {
+                    i.setPlacementType(PlacementType.TIME_FIXED);
+                }
+                if (attachTime || before.getPlacementType() == PlacementType.TIME_FIXED) {
                     if (startTime != null) {
                         i.setScheduledStartAt(toDate.atTime(startTime));
                         i.setScheduledEndAt(endTime.equals(LocalTime.MIDNIGHT) ? toDate.plusDays(1).atStartOfDay()
@@ -294,7 +326,8 @@ public class ExecutionChangeModule implements ChangeModule {
                 "EXECUTION_HOLD", "{executionItemId} - 보류(삭제 아님)",
                 "EXECUTION_UNSCHEDULE", "{executionItemId, planningStartDate?, planningEndDate?} - 할 일로는 두고 날짜/시각만 떼기",
                 "EXECUTION_MOVE", "{executionItemId, toDate, startTime?, endTime?} - 다른 날/시각으로 옮기기"
-                        + "(자정 뒤 새벽 칸은 toDate를 그 새벽의 날짜로, 자정에 끝나면 endTime 00:00)",
+                        + "(자정 뒤 새벽 칸은 toDate를 그 새벽의 날짜로, 자정에 끝나면 endTime 00:00). "
+                        + "시각 미정인 할 일에 startTime·endTime을 주면 그 시각으로 잡힌다(날짜가 없는 할 일은 안 된다)",
                 "EXECUTION_REDUCE", "{executionItemId, expectedMinutes?, reducedTitle?} - 분량 줄이기",
                 "EXECUTION_CREATE", "{title, scheduledDate, scheduledStartAt?, scheduledEndAt?, expectedMinutes?, courseId?} - 할 일 하나 만들기");
     }
@@ -383,8 +416,7 @@ public class ExecutionChangeModule implements ChangeModule {
             case MoveItem m -> st != ExecutionStatus.PLANNED || current.getPlacementType() == PlacementType.UNSCHEDULED
                     ? "INVALID:날짜가 있는 할 일만 옮길 수 있어요"
                     : m.toDate() == null ? "INVALID:옮길 날짜가 필요해요"
-                    : (m.startTime() != null && current.getPlacementType() != PlacementType.TIME_FIXED)
-                    ? "INVALID:시각이 없는 할 일에는 시각을 붙여 옮길 수 없어요"
+                    // (2026-12-05) 시각이 없는 할 일에 시각을 주면 그 시각으로 잡는다 — 예전에는 여기서 막았다.
                     : (m.startTime() == null) != (m.endTime() == null) ? "INVALID:시작과 끝 시각을 함께 정해야 해요"
                     : m.startTime() != null && !m.endTime().isAfter(m.startTime()) && !m.endTime().equals(LocalTime.MIDNIGHT)
                     ? "INVALID:끝 시각이 시작보다 뒤여야 해요" : null;

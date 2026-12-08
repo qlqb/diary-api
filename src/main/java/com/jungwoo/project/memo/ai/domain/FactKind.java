@@ -27,6 +27,14 @@ public enum FactKind {
         return this == PROGRESS || this == EXAM_SCOPE;
     }
 
+    /**
+     * 과목 사실(수업 진도·시험 범위·막힘·해결)인가. 대화를 보지 않고 발화 한 줄만 보는 보조 추출은 이 종류만 저장한다 — 목표·선호·
+     * 제약은 그 말이 이번 계획 하나에 대한 것인지 앞으로의 기준인지를 대화를 보는 쪽이 가른다.
+     */
+    public boolean courseFact() {
+        return this == PROGRESS || this == EXAM_SCOPE || this == DIFFICULTY || this == RESOLVED;
+    }
+
     /** 모르는 값은 OTHER, 비었으면 null. */
     public static FactKind parse(String raw) {
         if (raw == null || raw.isBlank()) {

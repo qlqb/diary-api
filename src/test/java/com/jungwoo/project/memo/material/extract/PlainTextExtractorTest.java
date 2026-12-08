@@ -80,6 +80,13 @@ class PlainTextExtractorTest {
             assertThat(u.text()).contains("#include <iostream>").contains("std::cout");
         });
         assertThat(MaterialFileFormat.fromFilename("3주차/main.CPP")).contains(MaterialFileFormat.CPP);
+        assertThat(MaterialFileFormat.fromFilename("3주차/main.C")).contains(MaterialFileFormat.C);
+        assertThat(MaterialFileFormat.C.contentType()).isEqualTo("text/plain");
+        assertThat(MaterialFileFormat.fromFilename("web/index.JSP")).contains(MaterialFileFormat.JSP);
+        assertThat(MaterialFileFormat.JSP.contentType()).isEqualTo("text/plain");
+        assertThat(MaterialFileFormat.fromFilename("res/layout.XML")).contains(MaterialFileFormat.XML);
+        assertThat(MaterialFileFormat.XML.contentType()).isEqualTo("text/plain");
+        assertThat(MaterialFileFormat.XML.accepts("﻿<?xml version=\"1.0\"?><a/>".getBytes(StandardCharsets.UTF_8))).isTrue();
         assertThat(MaterialFileFormat.fromFilename("stack.cc")).contains(MaterialFileFormat.CC);
         assertThat(MaterialFileFormat.fromFilename("stack.cxx")).contains(MaterialFileFormat.CXX);
         assertThat(MaterialFileFormat.fromFilename("stack.h")).contains(MaterialFileFormat.H);
@@ -88,7 +95,7 @@ class PlainTextExtractorTest {
         assertThat(MaterialFileFormat.CPP.accepts(source.getBytes(StandardCharsets.UTF_8))).isTrue();
         // 컴파일된 결과물은 확장자만 바꿔도 받지 않는다.
         assertThat(MaterialFileFormat.CPP.accepts(new byte[]{'M', 'Z', (byte) 0x90, 0})).isFalse();
-        for (String ext : new String[]{"cpp", "cc", "cxx", "h", "hpp"}) {
+        for (String ext : new String[]{"c", "cpp", "cc", "cxx", "h", "hpp", "jsp", "xml"}) {
             assertThat(DocumentExtractionService.handles(ext)).as(ext).isTrue();
         }
         // C++까지 열었다고 다른 소스 형식까지 연 것은 아니다.

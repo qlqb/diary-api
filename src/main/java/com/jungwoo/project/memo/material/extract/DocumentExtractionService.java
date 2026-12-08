@@ -30,7 +30,7 @@ import java.util.concurrent.TimeoutException;
 @RequiredArgsConstructor
 public class DocumentExtractionService {
 
-    private static final Set<String> EXTENSIONS = Set.of("ipynb", "hwp", "hwpx", "sh", "cpp", "cc", "cxx", "h", "hpp");
+    private static final Set<String> EXTENSIONS = Set.of("ipynb", "hwp", "hwpx", "sh", "c", "cpp", "cc", "cxx", "h", "hpp", "jsp", "xml");
 
     /** 평문 자료 읽기. 상태가 없어 주입하지 않는다. 읽기만 하고 아무것도 실행하지 않는다. */
     private final PlainTextExtractor plainTextExtractor = new PlainTextExtractor();
@@ -64,7 +64,7 @@ public class DocumentExtractionService {
             case "ipynb" -> notebookExtractor.extract(readAll(file));
             case "hwp" -> hwpExtractor.extract(file);
             case "hwpx" -> hwpxExtractor.extract(file);
-            case "sh", "cpp", "cc", "cxx", "h", "hpp" -> plainTextExtractor.extract(readAll(file));
+            case "sh", "c", "cpp", "cc", "cxx", "h", "hpp", "jsp", "xml" -> plainTextExtractor.extract(readAll(file));
             default -> throw new DocumentExtractionException(DocumentExtractionException.Reason.CORRUPTED,
                     "읽는 방법을 모르는 형식이에요: " + ext);
         });

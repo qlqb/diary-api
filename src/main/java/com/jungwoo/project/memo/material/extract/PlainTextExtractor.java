@@ -9,7 +9,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 
 /**
- * 셸 스크립트(.sh)·C++ 소스(.cpp·.cc·.cxx·.h·.hpp) 같은 평문 자료를 <b>읽기만</b> 한다.
+ * 셸 스크립트(.sh)·C 소스(.c)·C++ 소스(.cpp·.cc·.cxx·.h·.hpp)·JSP(.jsp)·XML(.xml) 같은 평문 자료를 <b>읽기만</b> 한다.
  *
  * <p>★ 아무것도 실행하지 않는다. 셸을 띄우거나 컴파일하지 않고, 파일 안의 명령·경로·import·#include를 해석하거나 따라가지 않는다 — 바이트를 글자로
  * 풀어 줄 단위 블록으로 나눌 뿐이다. 실습 자료에 딸린 스크립트를 "무엇을 하는 스크립트인지" 상담·계획이 읽을 수 있게 하는 것이

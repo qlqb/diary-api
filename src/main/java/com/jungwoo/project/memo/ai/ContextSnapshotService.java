@@ -24,10 +24,13 @@ import java.util.function.Function;
  * — AiConversationService는 메시지·Context 내부 구조를 몰라도 된다. 배분·선택 방식은
  * {@link #buildContextBlock(Long, Long, String, int, Long)} 문서 참고.
  *
- * 장기 컨텍스트는 각 줄에 context_id를 함께 내려준다 — 모델이 SUPERSEDE/MARK_STALE/ARCHIVE/
- * CONFIRM 후보를 만들 때 그 id를 targetContextId로 그대로 참조하게 하기 위함이다. SUPERSEDED/
+ * 장기 컨텍스트는 각 줄에 context_id를 함께 내려준다 — 모델이 새 기억으로 옛 기억을 바꾸거나 거둘 때
+ * (consult.memory의 replaces, 설계 22번 §5) 그 id를 그대로 참조하게 하기 위함이다. SUPERSEDED/
  * ARCHIVED 상태는 이미 대체되었거나 더 이상 쓰지 않는 사실이므로 일반 상담 프롬프트에 보내지
  * 않는다.
+ *
+ * (2026-12-07, 22번 §9) 줄마다 말한 날을 붙이고, 지금 유효한 기억(최대 30개)을 앞에, 기간이 끝난 기억(최대 10개)을
+ * "지난 기간"으로 뒤에 싣는다. 두 한도는 따로 센다 — 지난 기억이 지금 기억의 자리를 차지하지 않는다.
  *
  * 오래된 대화를 요약하는 별도 AI 호출은 이번 범위에 없다 (요구사항: 사용자 메시지마다 두
  * 번째 AI 호출을 추가하지 말 것). summary는 컬럼만 두고, 최근 메시지 개수 제한부터
@@ -65,9 +68,22 @@ public class ContextSnapshotService {
     @Value("${ai.context.recent-message-limit:6}")
     private int recentMessageLimit = 6;
 
-    /** 장기 컨텍스트가 토큰 예산을 잡아먹지 않도록 최근 갱신 순으로 이 개수까지만 프롬프트에 담는다. */
+    /** 장기 컨텍스트가 토큰 예산을 잡아먹지 않도록 최근에 말한 순으로 이 개수까지만 프롬프트에 담는다(지금 유효한 것). */
     @Value("${ai.context.long-term-limit:30}")
     private int longTermLimit = 30;
+
+    /** 기간이 끝난 기억은 따로 이 개수까지("지난 기간" — 참고로만 쓴다). */
+    @Value("${ai.context.expired-limit:10}")
+    private int expiredLimit = 10;
+
+    /** 오늘(한국 날짜)을 정한다. 없으면(단위 테스트) 시스템 시계. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private java.time.Clock clock;
+
+    private java.time.LocalDate today() {
+        return java.time.LocalDate.ofInstant((clock != null ? clock : java.time.Clock.systemUTC()).instant(),
+                java.time.ZoneId.of("Asia/Seoul"));
+    }
 
     /**
      * 세 영역(최근 대화/장기 컨텍스트/이전 요약)을 contextBudgetChars 안에서 조립한다.
@@ -124,12 +140,18 @@ public class ContextSnapshotService {
     ) {
         List<AiMessage> recent = aiMessageMapper.findRecentByConversationIdAndUserId(
                 conversationId, userId, recentMessageLimit, currentRequestMessageId);
-        List<UserContext> longTermContexts = userContextMapper
-                .findActiveAndStaleByUserId(userId, longTermLimit + shownElsewhere.size()).stream()
-                .filter(c -> !shownElsewhere.contains(c.getContextId())).limit(longTermLimit).toList();
+        java.time.LocalDate today = today();
+        List<UserContext> currentContexts = userContextMapper.findCurrentForConsult(userId, today, shownElsewhere,
+                longTermLimit);
+        List<UserContext> expiredContexts = userContextMapper.findExpiredForConsult(userId, today, shownElsewhere,
+                expiredLimit);
 
         List<String> recentLines = renderLines(recent, this::renderRecentLine);
-        List<String> longTermLines = renderLines(longTermContexts, this::renderLongTermLine);
+        // 지금 유효한 것이 앞이다 — 예산이 모자라면 뒤(지난 기간)부터 빠진다.
+        List<String> longTermLines = new ArrayList<>(renderLines(
+                currentContexts == null ? List.<UserContext>of() : currentContexts, c -> renderLongTermLine(c, false)));
+        longTermLines.addAll(renderLines(
+                expiredContexts == null ? List.<UserContext>of() : expiredContexts, c -> renderLongTermLine(c, true)));
         String recentHeader = recentHeader();
         boolean hasSummary = summary != null && !summary.isBlank();
 
@@ -301,9 +323,18 @@ public class ContextSnapshotService {
         sb.append('\n');
     }
 
-    private String renderLongTermLine(UserContext context) {
+    private String renderLongTermLine(UserContext context, boolean expired) {
         return "#" + context.getContextId() + " [" + context.getStatus() + "] " + context.getContent()
-                + qualifier(context) + "\n";
+                + qualifier(context) + said(context) + (expired ? " · 지난 기간" : "") + "\n";
+    }
+
+    /**
+     * 말한 날(22번 §8·§9). 같은 날짜에 걸리는 두 말이 어긋나면 범위가 같을 때 최근에 말한 것이 우선한다 — 모델이 그 순서를 볼 수
+     * 있게 한다. 말한 시각이 없는 예전 행은 만든 날, 둘 다 없으면 붙이지 않는다. 계획 생성기도 같은 표기를 쓴다.
+     */
+    public static String said(UserContext context) {
+        java.time.LocalDateTime at = context.getSaidAt() != null ? context.getSaidAt() : context.getCreatedAt();
+        return at == null ? "" : " · 말한 날 " + at.toLocalDate();
     }
 
     private <T> List<String> renderLines(List<T> items, Function<T, String> renderer) {
@@ -336,8 +367,10 @@ public class ContextSnapshotService {
         if (context.getCourseId() != null) {
             parts.add("프로젝트 #" + context.getCourseId() + " 한정");
         }
-        if (context.getScopeStart() != null && context.getScopeEnd() != null) {
-            parts.add(context.getScopeStart() + "~" + context.getScopeEnd() + " 한정");
+        if (context.getScopeStart() != null || context.getScopeEnd() != null) {
+            // 한쪽 끝만 있는 기간도 보인다("~12/13 한정" — 예전에는 양 끝이 다 있을 때만 보여 기간 없는 말처럼 읽혔다).
+            parts.add((context.getScopeStart() == null ? "" : context.getScopeStart().toString()) + "~"
+                    + (context.getScopeEnd() == null ? "" : context.getScopeEnd().toString()) + " 한정");
         }
         return parts.isEmpty() ? "" : " (" + String.join(" · ", parts) + ")";
     }

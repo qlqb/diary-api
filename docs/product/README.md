@@ -29,6 +29,7 @@
 | 19 | 설계 | [19-consult-photo.md](19-consult-photo.md) | 상담 교재 사진과 계획에서의 사진 본문 활용 | 구현됨 |
 | 20 | 설계 | [20-learning-events.md](20-learning-events.md) | 이벤트 기반 학습 진도 — 원천·이벤트·계산 뷰 | 1단계 구현, 2단계 이후 미착수 |
 | 21 | 설계 | [21-plan-intent-preservation.md](21-plan-intent-preservation.md) | 사용자 의도 보존 — 합의 근거·요청 범위·말한 시간·서버 판정 | 구현됨 |
+| 22 | 설계 | [22-memory-lifespan.md](22-memory-lifespan.md) | 기억의 수명 — 기간 한정 기억·교체와 거두기·변경 이력과 되돌리기·백그라운드 정리 | 구현됨(2026-12-07) |
 | 99 | 이력 | [99-changelog.md](99-changelog.md) | 확정 변경 이력 | 현행 |
 
 참고 명세(번호 없음):
@@ -63,6 +64,7 @@
 - 학습 실행 작업 공간·교재·실제 수업 정정은 `16-learning-flow.md`, 교재 목차 웹 검색은 `17-textbook-web-toc.md`를 수정한다.
 - 학습 기억은 `18-study-memory.md`, 상담 사진은 `19-consult-photo.md`, 학습 이벤트·수업 확인은 `20-learning-events.md`를 수정한다.
 - 상담 합의의 근거·승인, 요청 범위 추출·판정, 말한 시간 규칙이 바뀌면 `21-plan-intent-preservation.md`를 수정한다.
+- 기억이 얼마나 오래 유효한지(기간 한정·교체·거두기), 기억 변경 이력·되돌리기, 백그라운드 기억 정리가 바뀌면 `22-memory-lifespan.md`를 수정한다.
 - API 엔드포인트를 바꾸면 `api-spec.md`에 뜻을 적고 `openapi.yaml`을 다시 받는다(api-spec 머리말).
 - 기능 작업의 계획·검증 기록은 `docs/handoff/`에 남기고, 확정된 계약은 product 문서로 옮긴다.
 - 아이디어가 확정되면 해당 문서와 `99-changelog.md`에 반영한다.

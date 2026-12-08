@@ -322,21 +322,60 @@ class ExecutionItemServiceTest {
     }
 
     @Test
-    void move_rejectsTimeShift_forItemWithoutFixedTime() {
-        // 시각 없는 항목에 시각을 붙이는 것은 이동이 아니라 배치 형식 변경이다.
+    void move_attachesTime_toItemWithoutFixedTime_andItBecomesTimeFixed() {
+        // (2026-12-05) 시각 없는 항목(DATE_ONLY)에 시각을 주면 그 시각으로 잡는다. 예전에는 TASK_MUST_NOT_HAVE_TIME으로
+        // 막아서, 시각 없이 남은 조각을 시간표에 앉힐 길이 없었다. 배치 형식·시각·길이를 한 UPDATE에서 같이 바꾼다 —
+        // 길이는 새 구간이 정한다(30분짜리를 45분 칸에 놓으면 45분).
         ExecutionItem item = plannedItem(0L);
         when(executionItemMapper.findByIdAndUserId(ITEM_ID, USER_ID)).thenReturn(item);
+        when(executionItemMapper.applyTimeFixedPlacement(eq(USER_ID), eq(ITEM_ID), eq(0L),
+                eq(DATE.plusDays(1)), eq(DATE.plusDays(1).atTime(16, 0)), eq(DATE.plusDays(1).atTime(16, 45)), eq(45)))
+                .thenReturn(1);
 
-        assertThatThrownBy(() -> service.move(ITEM_ID, USER_ID, ExecutionItemMoveRequest.builder()
-                .toDate(DATE)
+        service.move(ITEM_ID, USER_ID, ExecutionItemMoveRequest.builder()
+                .toDate(DATE.plusDays(1))
                 .startTime(LocalTime.of(16, 0))
-                .endTime(LocalTime.of(16, 30))
+                .endTime(LocalTime.of(16, 45))
                 .version(0L)
-                .build()))
-                .isInstanceOfSatisfying(BadRequestException.class, ex ->
-                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.TASK_MUST_NOT_HAVE_TIME));
+                .build());
 
+        verify(executionItemMapper).applyTimeFixedPlacement(eq(USER_ID), eq(ITEM_ID), eq(0L),
+                eq(DATE.plusDays(1)), eq(DATE.plusDays(1).atTime(16, 0)), eq(DATE.plusDays(1).atTime(16, 45)), eq(45));
         verify(executionItemMapper, never()).updateForMove(any(), any(), any(), any(), any(), any(), any());
+        // 이력에는 이 이동이 배치 형식도 바꿨다는 것이 남는다.
+        verify(executionItemEventMapper).insert(argThat(event ->
+                event.getEventType() == ExecutionEventType.MOVED
+                        && event.getExecutionItemId().equals(ITEM_ID)
+                        && event.getBeforeState().contains("DATE_ONLY")
+                        && event.getAfterState().contains("TIME_FIXED")));
+    }
+
+    @Test
+    void move_attachesTime_onTheSameDay_forItemWithoutFixedTime() {
+        // 날짜는 그대로여도 시각이 생겼으므로 이동이다(MOVE_TARGET_DATE_INVALID가 아니다).
+        ExecutionItem item = plannedItem(0L);
+        when(executionItemMapper.findByIdAndUserId(ITEM_ID, USER_ID)).thenReturn(item);
+        when(executionItemMapper.applyTimeFixedPlacement(eq(USER_ID), eq(ITEM_ID), eq(0L),
+                eq(DATE), eq(DATE.atTime(16, 0)), eq(DATE.atTime(16, 30)), eq(30))).thenReturn(1);
+
+        service.move(ITEM_ID, USER_ID, ExecutionItemMoveRequest.builder()
+                .toDate(DATE).startTime(LocalTime.of(16, 0)).endTime(LocalTime.of(16, 30)).version(0L).build());
+
+        verify(executionItemMapper).applyTimeFixedPlacement(eq(USER_ID), eq(ITEM_ID), eq(0L),
+                eq(DATE), eq(DATE.atTime(16, 0)), eq(DATE.atTime(16, 30)), eq(30));
+    }
+
+    @Test
+    void move_withoutTimes_keepsItemWithoutFixedTime_asItIs() {
+        // 시각을 주지 않으면 예전 그대로 날짜만 옮긴다 — 배치 형식을 건드리지 않는다.
+        ExecutionItem item = plannedItem(0L);
+        when(executionItemMapper.findByIdAndUserId(ITEM_ID, USER_ID)).thenReturn(item);
+        when(executionItemMapper.updateForMove(eq(ITEM_ID), eq(USER_ID), eq(0L),
+                eq(DATE.plusDays(1)), isNull(), isNull(), any())).thenReturn(1);
+
+        service.move(ITEM_ID, USER_ID, ExecutionItemMoveRequest.builder().toDate(DATE.plusDays(1)).version(0L).build());
+
+        verify(executionItemMapper, never()).applyTimeFixedPlacement(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

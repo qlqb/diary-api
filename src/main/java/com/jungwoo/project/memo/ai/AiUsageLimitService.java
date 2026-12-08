@@ -29,11 +29,11 @@ public class AiUsageLimitService {
 
     private final AiUsageLogMapper aiUsageLogMapper;
 
-    @Value("${ai.usage.daily-limit:50}")
-    private int dailyLimit = 50;
+    @Value("${ai.usage.daily-limit:300}")
+    private int dailyLimit = 300;
 
-    @Value("${ai.usage.monthly-limit:1000}")
-    private int monthlyLimit = 1000;
+    @Value("${ai.usage.monthly-limit:5000}")
+    private int monthlyLimit = 5000;
 
     @Transactional(readOnly = true)
     public void checkLimit(Long userId) {

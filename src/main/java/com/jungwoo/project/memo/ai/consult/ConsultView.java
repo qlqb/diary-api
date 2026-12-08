@@ -14,15 +14,35 @@ import java.util.List;
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ConsultView(Question question, List<Understanding> understanding, Direction direction, Activity activity,
-                          Evidence evidence) {
+                          Evidence evidence, List<MemoryChange> changes) {
+
+    public ConsultView(Question question, List<Understanding> understanding, Direction direction, Activity activity,
+                       Evidence evidence) {
+        this(question, understanding, direction, activity, evidence, null);
+    }
 
     public ConsultView(Question question, List<Understanding> understanding, Direction direction, Activity activity) {
-        this(question, understanding, direction, activity, null);
+        this(question, understanding, direction, activity, null, null);
     }
 
     public boolean isEmpty() {
         return question == null && direction == null && activity == null && evidence == null
-                && (understanding == null || understanding.isEmpty());
+                && (understanding == null || understanding.isEmpty()) && (changes == null || changes.isEmpty());
+    }
+
+    /**
+     * (2026-12-07, 설계 22번 §12) 이번 턴에 있던 기억이 어떻게 됐나. 서버가 실제로 한 결과다(모델이 낸 replaces 그대로가 아니다).
+     *
+     * @param kind         REPLACED(같은 것을 다시 정해 옛 기억을 바꿈) / KEPT_BOTH(범위·순서 조건이 안 맞아 둘 다 남김) /
+     *                     ARCHIVED(거둠)
+     * @param changeId     이력 번호 — [되돌리기]가 쓴다. 둘 다 남김이면 null
+     * @param newScopeLabel 새 기억의 기간("12/7~12/13"). 기간이 없으면 null
+     * @param quote        거둠의 근거가 된 사용자 말
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record MemoryChange(String kind, Long changeId, Long oldContextId, String oldText, Long newContextId,
+                               String newText, String newScopeLabel, String quote) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -51,14 +71,20 @@ public record ConsultView(Question question, List<Understanding> understanding, 
      * @param source       MEMORY(장기적으로 기억) / BRIEF(이번 계획의 합의)
      * @param evidenceType STATED / SELF_REPORT / OBSERVED / INFERRED
      * @param scopeLabel   "자료구조 · 9/19~9/20"처럼 사람이 읽는 적용 범위. 범위를 모르면 null
+     * @param scopeStart   기억의 기간(ISO 날짜, MEMORY만). 기간이 있으면 화면이 [앞으로도]를 보인다(22번 §12)
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Understanding(String id, String source, String text, String evidenceType, String scopeLabel,
-                                boolean isNew, String kind, String topicTitle) {
+                                boolean isNew, String kind, String topicTitle, String scopeStart, String scopeEnd) {
+
+        public Understanding(String id, String source, String text, String evidenceType, String scopeLabel,
+                             boolean isNew, String kind, String topicTitle) {
+            this(id, source, text, evidenceType, scopeLabel, isNew, kind, topicTitle, null, null);
+        }
 
         public Understanding(String id, String source, String text, String evidenceType, String scopeLabel,
                              boolean isNew) {
-            this(id, source, text, evidenceType, scopeLabel, isNew, null, null);
+            this(id, source, text, evidenceType, scopeLabel, isNew, null, null, null, null);
         }
     }
 

@@ -87,10 +87,14 @@
 **ConversationStatus** `ACTIVE → ARCHIVED`(대화 삭제, 멱등). 되돌리는 경로 없음, 보관 대화에 전송하면 404. draft OPEN은 함께 CANCELLED.
 **MessageStatus** `PROCESSING → COMPLETED | FAILED` (USER 메시지, `WHERE status = fromStatus`). 늦게 온 결과는 버린다. 오래된 잠금 회수 시 FAILED. ASSISTANT 메시지는 COMPLETED로 삽입. **MessageRole** `USER ASSISTANT` · **AiResponseType** `CHAT OFFER PROPOSAL` · **AiModelDecision** `CHAT ASK_CLARIFICATION OFFER_PROPOSAL PROPOSAL_READY`.
 
-**UserContextStatus** `ACTIVE | STALE | SUPERSEDED | ARCHIVED | WITHDRAWN` — `ai/UserContextService`
+**UserContextStatus** `ACTIVE | STALE | SUPERSEDED | ARCHIVED | WITHDRAWN` — `ai/UserContextService` (설계 22번)
+- 모든 기억 변경은 사용자 행 잠금으로 줄을 선다(사용자 → 과목 → 행). 행이 바뀌면 version+1.
+- 상담 저장(승인 없음): 같은 말·같은 범위면 발화 시각만 새로(더 늦은 말일 때), 범위가 다르면 새 행. `replaces`는 사용자 말·자료 원문 턴 아님·새 범위가 옛 범위를 덮음·더 늦은 말일 때만 옛 행 → SUPERSEDED. 거두기(인용 확인) → ARCHIVED.
 - edit: 옛 행 ACTIVE|STALE → SUPERSEDED + 새 ACTIVE(USER_EDITED·STATED). 한 값만 살아야 하는 사실 종류는 같은 종류 다른 행도 SUPERSEDED.
-- confirm: ACTIVE|STALE → ACTIVE, 근거 STATED · withdraw: ACTIVE|STALE → WITHDRAWN(행 유지)
-- STALE을 만드는 곳은 MARK_STALE 하나. ARCHIVED·WITHDRAWN은 끝 상태.
+- confirm: ACTIVE|STALE → ACTIVE, 근거 STATED · archive(지우기): → ARCHIVED · withdraw(다시 기억하지 않기): → WITHDRAWN(같은 내용 저장 막음)
+- 이력 `user_context_changes`(REPLACED·SCOPED·ARCHIVED·WITHDRAWN × CONSULT·CLEANUP·USER). 되살리기는 그 기억의 마지막 변경만(뒤 이력 없음 + 판이 변경 직후와 같음), 겹치면 409. 한 턴이 새 행 하나로 여러 행을 바꿨으면 묶음으로.
+- 백그라운드 정리(`ai/MemoryCleanupService`): CONSULT_AUTO·과목 사실 아닌 살아 있는 행 중 cleanup_checked_version ≠ version → KEEP·ARCHIVE·SCOPE·REPLACE(대상 마지막 변경 30분 뒤, 임대 토큰).
+- STALE을 만드는 곳은 MARK_STALE 하나. ARCHIVED·WITHDRAWN은 되살리기로만 이전 상태로.
 **ContextSourceType** `USER_CONFIRMED AI_SUGGESTION_APPROVED CONSULT_AUTO USER_EDITED SELF_CHECK` · **ContextEvidenceType** `STATED SELF_REPORT OBSERVED INFERRED` · **FactKind** `PROGRESS EXAM_SCOPE DIFFICULTY RESOLVED GOAL PREFERENCE CONSTRAINT OTHER`.
 
 ## 자료 (material)

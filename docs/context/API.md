@@ -38,7 +38,10 @@
 - GET /api/contexts — AI가 이해한 내 상황 목록(활성+낡음)
 - PATCH /api/contexts/{contextId} — 상황 항목 수정(낡아진 초안 id 반환)
 - POST /api/contexts/{contextId}/confirm — 상황 항목 확인(진도·시험 범위가 현재 값이 됨)
-- DELETE /api/contexts/{contextId} — 상황 항목 철회
+- DELETE /api/contexts/{contextId} — 상황 항목 철회("다시 기억하지 않기", WITHDRAWN — 같은 내용 저장을 막음)
+- POST /api/contexts/{contextId}/archive — 지우기(보관, ARCHIVED — 다시 말하면 다시 기억). 이력에 남아 되살릴 수 있음
+- GET /api/contexts/changes — 최근 바뀐 기억(days 기본 14·최대 90, limit 기본 50·최대 100, 새것부터)
+- POST /api/contexts/changes/{changeId}/restore — 되살리기(마지막 변경만. 한 턴의 묶음 교체는 묶음 전체, 응답 undoneChangeIds). 404 E404_035, 409 E409_056(details.reason)
 
 **ChangeBundleController** `ai/change/`
 - GET /api/ai/change-bundles/{bundleId} — 변경 묶음 조회

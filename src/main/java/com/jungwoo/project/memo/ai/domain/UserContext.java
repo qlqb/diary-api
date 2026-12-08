@@ -76,4 +76,16 @@ public class UserContext {
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+
+    /**
+     * 판. 행이 바뀔 때마다(상태·기간·근거·발화 시각·단원) 1씩 오른다 — 정리·되돌리기는 읽은 판과 지금 판이 같을 때만 바꾼다
+     * (설계 22번 §7). 초 단위 updated_at은 같은 초의 두 변경을 구분하지 못한다.
+     */
+    private Integer version;
+
+    /** 백그라운드 정리가 마지막으로 본 판(22번 §11). version과 다르거나 NULL이면 정리 대상이다. */
+    private Integer cleanupCheckedVersion;
+
+    /** 처음 말한 사용자 메시지. 같은 말을 다시 해도 바뀌지 않는다(sourceMessageId는 마지막 메시지). */
+    private Long firstSourceMessageId;
 }

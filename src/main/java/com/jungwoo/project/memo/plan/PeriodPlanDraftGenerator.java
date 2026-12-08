@@ -2952,14 +2952,45 @@ public class PeriodPlanDraftGenerator {
 
     static final int CONTEXT_LIMIT = 20;
 
+    /** 상시 기준(22번 §8)은 개수 제한 밖에서 싣는다. 이상치만 막는 값이다 — 넘으면 로그를 남긴다. */
+    static final int PERSISTENT_CONTEXT_LIMIT = 100;
+
+    /**
+     * (2026-12-07, 22번 §8) 상시 기준(기간·과목 없는 사용자의 선호·제약, 사용자가 승인·확인·고친 것) 전부 + 이번 계획 기간·과목에 걸리는
+     * 나머지 20개(상시 기준은 빼고 센다). 몇 달 전에 말한 상시 선호가 최근 말에 밀려 빠지지 않게 한다(12/6 초안은 기억 20개로 꽉 차
+     * 있었다). 말한 날짜 최신순(같으면 번호 큰 것 먼저).
+     */
     private List<UserContext> loadUserContexts(Long userId, Set<Long> courseIds, LocalDate start, LocalDate end) {
         try {
-            List<UserContext> contexts = userContextMapper.findActiveAndStaleForPlan(userId, courseIds, start, end,
-                    CONTEXT_LIMIT);
-            return contexts == null ? List.of() : contexts;
+            List<UserContext> persistent = userContextMapper.findPersistentForPlan(userId, PERSISTENT_CONTEXT_LIMIT + 1);
+            persistent = persistent == null ? List.of() : persistent;
+            if (persistent.size() > PERSISTENT_CONTEXT_LIMIT) {
+                log.warn("계획 입력: 상시 기준 기억이 {}개를 넘어 최근에 말한 {}개만 싣는다. userId={}",
+                        PERSISTENT_CONTEXT_LIMIT, PERSISTENT_CONTEXT_LIMIT, userId);
+                persistent = persistent.subList(0, PERSISTENT_CONTEXT_LIMIT);
+            }
+            Set<Long> persistentIds = persistent.stream().map(UserContext::getContextId).filter(Objects::nonNull)
+                    .collect(Collectors.toSet());
+            List<UserContext> relevant = userContextMapper.findRelevantForPlan(userId, courseIds, start, end,
+                    persistentIds, CONTEXT_LIMIT);
+            List<UserContext> all = new ArrayList<>(persistent);
+            if (relevant != null) {
+                relevant.stream().filter(c -> c != null && !persistentIds.contains(c.getContextId())).forEach(all::add);
+            }
+            all.sort(PeriodPlanDraftGenerator::bySaidDesc);
+            return all;
         } catch (Exception e) {
             return List.of();
         }
+    }
+
+    /** 말한 날짜 최신순, 같으면 번호 큰 것 먼저(22번 §8). 말한 시각이 없는 예전 행은 만든 시각. */
+    static int bySaidDesc(UserContext a, UserContext b) {
+        LocalDateTime sa = a.getSaidAt() != null ? a.getSaidAt() : a.getCreatedAt();
+        LocalDateTime sb = b.getSaidAt() != null ? b.getSaidAt() : b.getCreatedAt();
+        int bySaid = Comparator.nullsLast(Comparator.<LocalDateTime>reverseOrder()).compare(sa, sb);
+        return bySaid != 0 ? bySaid
+                : Comparator.nullsLast(Comparator.<Long>reverseOrder()).compare(a.getContextId(), b.getContextId());
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -3050,13 +3081,26 @@ public class PeriodPlanDraftGenerator {
         }
     }
 
+    /**
+     * 기억을 읽는 법(22번 §4·§8). 상담 프롬프트(원칙 16)와 같은 규칙이다. 2026-12-06 사례: "복습은 안넣어도 돼"를 "복습 제외"로 읽어
+     * 화~금의 시험 전 1시간이 막혔고, 기간 한정 허락과 상시 금지가 어긋날 때 어느 쪽을 따를지 정해진 것이 없었다.
+     */
+    static final String CONTEXT_READING_RULES = """
+            읽는 법:
+            - 날짜 한정이 붙은 말은 그 기간 안의 날짜에만 쓴다. 기간 밖 날짜는 평소 기준(기간 없는 말)을 따른다.
+            - 같은 날짜에서 두 말이 어긋나면 기간이 붙은 말이 그 기간 안에서 우선하고, 범위가 같으면 최근에 말한 것이 우선한다.
+            - "해도 된다"는 허락이지 그쪽을 먼저 채우라는 뜻이 아니다 — 필요한 날에만 쓴다.
+            - "안 넣어도 된다"는 빼라는 뜻이 아니다 — 넣지 않아도 되지만 필요하면 넣을 수 있다.
+            """;
+
     private void appendUserContexts(StringBuilder sb, List<UserContext> contexts, ProvenanceCollector collector) {
         if (contexts == null || contexts.isEmpty()) {
             return;
         }
         sb.append("[사용자가 확인한 맥락] (괄호 안은 근거와 적용 범위다. \"자기평가\"는 사용자가 스스로 말한 느낌이지 혼자 해낸 "
                 + "증거가 아니고, \"AI 추정, 확인 전\"은 사실이 아니다 — 가정으로만 쓰고 assumptions에 밝힌다. "
-                + "\"프로젝트 #n 한정\"·날짜 한정은 그 범위 밖으로 일반화하지 않는다)\n");
+                + "\"프로젝트 #n 한정\"·날짜 한정은 그 범위 밖으로 일반화하지 않는다. 최근에 말한 것부터 적었다)\n")
+                .append(CONTEXT_READING_RULES);
         for (UserContext context : contexts) {
             String stale = context.getStatus() != null && "STALE".equals(context.getStatus().name()) ? " (확인이 오래됨)" : "";
             sb.append("- ").append(collector.mark(
@@ -3067,7 +3111,8 @@ public class PeriodPlanDraftGenerator {
                             "kind", context.getFactKind() == null ? null : context.getFactKind().name(),
                             "evidenceType", context.getEvidenceType() == null ? null : context.getEvidenceType().name(),
                             "courseId", context.getCourseId(), "topicId", context.getTopicId()),
-                    context.getContent() + com.jungwoo.project.memo.ai.ContextSnapshotService.qualifier(context) + stale)
+                    context.getContent() + com.jungwoo.project.memo.ai.ContextSnapshotService.qualifier(context) + stale
+                            + com.jungwoo.project.memo.ai.ContextSnapshotService.said(context))
                     .text()).append("\n");
         }
         sb.append("\n");

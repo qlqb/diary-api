@@ -31,7 +31,7 @@ import static org.mockito.Mockito.when;
  * 단위(메시지 한 개/행 한 개)로만 포함되거나 제외되는가(중간 substring 없음), (3) 우선순위
  * (최근 대화 > 장기 컨텍스트 > 요약)와 남는 예산 재분배가 지켜지는가.
  *
- * SUPERSEDED/ARCHIVED 제외는 UserContextMapper.findActiveAndStaleByUserId의 SQL 계약이 보장한다
+ * SUPERSEDED/ARCHIVED 제외는 UserContextMapper.findCurrentForConsult·findExpiredForConsult의 SQL 계약이 보장한다
  * — 이 서비스는 그 계약을 신뢰하고 반환된 값을 그대로 배분·포맷팅만 한다.
  */
 @ExtendWith(MockitoExtension.class)
@@ -275,13 +275,47 @@ class ContextSnapshotServiceTest {
     @Test
     void appliesConfiguredLongTermLimit() {
         stubRecent();
-        when(userContextMapper.findActiveAndStaleByUserId(eq(USER_ID), eq(LONG_TERM_LIMIT))).thenReturn(List.of());
+        stubLongTerm();
 
         service.buildContextBlock(CONVERSATION_ID, USER_ID, null, 1000, null);
 
         ArgumentCaptor<Integer> limitCaptor = ArgumentCaptor.forClass(Integer.class);
-        verify(userContextMapper).findActiveAndStaleByUserId(eq(USER_ID), limitCaptor.capture());
+        verify(userContextMapper).findCurrentForConsult(eq(USER_ID), any(), any(), limitCaptor.capture());
         assertThat(limitCaptor.getValue()).isEqualTo(LONG_TERM_LIMIT);
+        // 지난 기간은 따로 센다(22번 §9) — 지금 기억의 자리를 차지하지 않는다.
+        verify(userContextMapper).findExpiredForConsult(eq(USER_ID), any(), any(), eq(10));
+    }
+
+    /** (2026-12-07, 22번 §9) 줄마다 말한 날, 기간이 끝난 기억은 뒤에 "지난 기간"으로. */
+    @Test
+    void expiredContexts_followCurrentOnes_markedAsPastPeriod_withSaidDate() {
+        stubRecent();
+        UserContext current = UserContext.builder().contextId(51L).content("앞으로 아침엔 공부 안 한다")
+                .status(UserContextStatus.ACTIVE).saidAt(java.time.LocalDateTime.of(2026, 12, 1, 9, 0)).build();
+        UserContext expired = UserContext.builder().contextId(50L).content("이번 주는 아침도 해도 된다")
+                .status(UserContextStatus.ACTIVE).scopeStart(java.time.LocalDate.of(2026, 11, 23))
+                .scopeEnd(java.time.LocalDate.of(2026, 11, 29))
+                .saidAt(java.time.LocalDateTime.of(2026, 11, 22, 21, 0)).build();
+        when(userContextMapper.findCurrentForConsult(any(), any(), any(), anyInt())).thenReturn(List.of(current));
+        when(userContextMapper.findExpiredForConsult(any(), any(), any(), anyInt())).thenReturn(List.of(expired));
+
+        String block = service.buildContextBlock(CONVERSATION_ID, USER_ID, null, 2000, null);
+
+        assertThat(block).contains("#51 [ACTIVE] 앞으로 아침엔 공부 안 한다 · 말한 날 2026-12-01\n");
+        assertThat(block).contains("#50 [ACTIVE] 이번 주는 아침도 해도 된다 (2026-11-23~2026-11-29 한정) · 말한 날 2026-11-22"
+                + " · 지난 기간\n");
+        assertThat(block.indexOf("#51")).isLessThan(block.indexOf("#50"));
+    }
+
+    @Test
+    void scopeWithOnlyOneEnd_isStillShown() {
+        stubRecent();
+        stubLongTerm(UserContext.builder().contextId(60L).content("시험 끝날 때까지 영어는 하루 15분만")
+                .status(UserContextStatus.ACTIVE).scopeEnd(java.time.LocalDate.of(2026, 12, 18)).build());
+
+        String block = service.buildContextBlock(CONVERSATION_ID, USER_ID, null, 1000, null);
+
+        assertThat(block).contains("#60 [ACTIVE] 시험 끝날 때까지 영어는 하루 15분만 (~2026-12-18 한정)\n");
     }
 
     // ===== 13. 현재 요청 메시지를 최근 대화 조회에서 명시적으로 제외 =====
@@ -382,8 +416,10 @@ class ContextSnapshotServiceTest {
     }
 
     private void stubLongTerm(UserContext... contexts) {
-        when(userContextMapper.findActiveAndStaleByUserId(any(), any()))
+        when(userContextMapper.findCurrentForConsult(any(), any(), any(), anyInt()))
                 .thenReturn(List.of(contexts));
+        when(userContextMapper.findExpiredForConsult(any(), any(), any(), anyInt()))
+                .thenReturn(List.of());
     }
 
     private static String recentHeader() {

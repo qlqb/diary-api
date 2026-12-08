@@ -300,8 +300,8 @@ public class AiProposalService {
 
     /**
      * MOVE는 "언제 할지 변경"이다 — 다른 날짜로 옮기는 것과 같은 날 안에서 시각만 뒤로 미는 것
-     * ("오전에 못 한 것을 오늘 16시로") 둘 다 포함한다. 후자는 시각이 정해진 항목에만 가능하고,
-     * 이때만 toDate가 지금 날짜와 같아도 된다.
+     * ("오전에 못 한 것을 오늘 16시로") 둘 다 포함한다. 시각을 함께 주면 toDate가 지금 날짜와 같아도 된다 —
+     * 시각 미정 조각이면 그 시각으로 잡힌다.
      */
     private ProposalItemPayload toMovePayload(ProposalAdjustment adjustment, ExecutionItem target) {
         LocalDate toDate = adjustment.toDate();
@@ -322,11 +322,7 @@ public class AiProposalService {
                 log.warn("AI 조정 후보 무시: MOVE 시각이 올바르지 않음 (#{})", target.getExecutionItemId());
                 return null;
             }
-            if (target.getPlacementType() != PlacementType.TIME_FIXED) {
-                log.warn("AI 조정 후보 무시: 시각 미정 조각에 MOVE 시각을 붙일 수 없음 (#{})",
-                        target.getExecutionItemId());
-                return null;
-            }
+            // (2026-12-05) 시각 미정 조각(DATE_ONLY)에도 시각을 붙여 옮길 수 있다 — ExecutionItemService.move가 받는다.
             newStart = LocalDateTime.of(toDate, adjustment.startTime());
             newEnd = LocalDateTime.of(toDate, adjustment.endTime());
         }

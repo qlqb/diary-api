@@ -1,6 +1,7 @@
 package com.jungwoo.project.memo.plan.dto;
 
 import com.jungwoo.project.memo.ai.dto.AiProposalApplyRequest;
+import com.jungwoo.project.memo.execution.dto.ExecutionItemCreateRequest;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -27,6 +28,13 @@ public class PlanConfirmRequest {
 
     /** 초안에서 체크를 푼 항목. */
     private List<Long> excludedItemIds;
+
+    /**
+     * 사용자가 AI 초안에 직접 더한 항목(2026-12-06, 일정표 빈 칸 우클릭). 제안 항목이 아니라서 id가 없고, 확정 때 초안 항목과
+     * 같은 트랜잭션에서 실행 항목으로 만들어져 같은 판(plan_version)에 들어간다. 출처는 직접 만든 것(MANUAL)으로 남는다 —
+     * AI가 만든 것처럼 기록하지 않는다. 시각을 주면 그 시각에, 날짜만 주면 그날에 놓인다(직접 만들기와 같은 규칙).
+     */
+    private List<ExecutionItemCreateRequest> addedItems;
 
     private String title;
 

@@ -87,14 +87,10 @@ class StudyMemoryPolicyTest {
         when(mapper.supersede(anyLong(), eq(USER))).thenAnswer(inv -> setStatus(inv.getArgument(0), UserContextStatus.SUPERSEDED));
         when(mapper.updateStatusIfIn(anyLong(), eq(USER), any(), any())).thenAnswer(inv ->
                 setStatus(inv.getArgument(0), inv.getArgument(3)));
-        when(mapper.touchSaid(anyLong(), eq(USER), any(), any(), any(), any())).thenAnswer(inv -> {
+        when(mapper.touchSaid(anyLong(), eq(USER), any(), any())).thenAnswer(inv -> {
             UserContext r = byId(inv.getArgument(0));
             r.setSaidAt(inv.getArgument(2));
             r.setSourceMessageId(inv.getArgument(3));
-            if (inv.getArgument(4) != null || inv.getArgument(5) != null) {
-                r.setScopeStart(inv.getArgument(4));
-                r.setScopeEnd(inv.getArgument(5));
-            }
             return 1;
         });
         when(mapper.promoteToStated(anyLong(), eq(USER), any(), any())).thenAnswer(inv -> {
@@ -104,6 +100,9 @@ class StudyMemoryPolicyTest {
             }
             r.setEvidenceType(ContextEvidenceType.STATED);
             r.setSaidAt(inv.getArgument(2));
+            if (inv.getArgument(3) != null) {
+                r.setSourceMessageId(inv.getArgument(3));
+            }
             return 1;
         });
     }
@@ -291,8 +290,12 @@ class StudyMemoryPolicyTest {
                 .containsExactlyInAnyOrder("중간고사", "기말고사", null);
     }
 
+    /**
+     * (2026-12-07, 22번 §6) 같은 말을 다른 기간으로 다시 하면 새 기억이다. 옛 기억은 그 기간과 발화 시각 그대로 남는다 — 예전에는
+     * 옛 행의 기간을 새 기간으로 덮어써, 지난 기간이 사라지고 새 발화 시각이 옛 기간까지 번졌다.
+     */
     @Test
-    void 같은_말을_더_늦게_새_기간과_함께_하면_기간도_새로워진다() {
+    void 같은_말을_다른_기간으로_다시_하면_새_기억이고_옛_기간은_그대로다() {
         java.time.LocalDate mon = java.time.LocalDate.of(2026, 10, 5);
         say("이번 주는 30분만 할래", T0, 1, new UserContextService.AutoSave("하루 30분만 공부한다", ContextEvidenceType.STATED,
                 COURSE, mon, mon.plusDays(6), "30분만 할래", FactKind.CONSTRAINT, null, null, null, null));
@@ -300,8 +303,43 @@ class StudyMemoryPolicyTest {
                 ContextEvidenceType.STATED, COURSE, mon.plusDays(7), mon.plusDays(13), "30분만 할래", FactKind.CONSTRAINT,
                 null, null, null, null));
 
-        assertThat(active(FactKind.CONSTRAINT)).singleElement()
-                .satisfies(r -> assertThat(r.getScopeEnd()).isEqualTo(mon.plusDays(13)));
+        assertThat(active(FactKind.CONSTRAINT)).hasSize(2);
+        assertThat(active(FactKind.CONSTRAINT)).filteredOn(r -> mon.plusDays(6).equals(r.getScopeEnd())).singleElement()
+                .satisfies(r -> assertThat(r.getSaidAt()).isEqualTo(T0));
+        assertThat(active(FactKind.CONSTRAINT)).filteredOn(r -> mon.plusDays(13).equals(r.getScopeEnd())).singleElement()
+                .satisfies(r -> assertThat(r.getSaidAt()).isEqualTo(T0.plusDays(7)));
+    }
+
+    @Test
+    void 같은_말을_같은_기간으로_다시_하면_발화_시각만_새로워진다() {
+        java.time.LocalDate mon = java.time.LocalDate.of(2026, 10, 5);
+        say("이번 주는 30분만 할래", T0, 1, new UserContextService.AutoSave("하루 30분만 공부한다", ContextEvidenceType.STATED,
+                COURSE, mon, mon.plusDays(6), "30분만 할래", FactKind.CONSTRAINT, null, null, null, null));
+        say("이번 주는 30분만 한다니까", T0.plusDays(1), 2, new UserContextService.AutoSave("하루 30분만 공부한다",
+                ContextEvidenceType.STATED, COURSE, mon, mon.plusDays(6), "30분만 한다니까", FactKind.CONSTRAINT,
+                null, null, null, null));
+
+        assertThat(active(FactKind.CONSTRAINT)).singleElement().satisfies(r -> {
+            assertThat(r.getSaidAt()).isEqualTo(T0.plusDays(1));
+            assertThat(r.getSourceMessageId()).isEqualTo(2L);
+            assertThat(r.getScopeStart()).isEqualTo(mon);
+            assertThat(r.getScopeEnd()).isEqualTo(mon.plusDays(6));
+        });
+    }
+
+    /** 기간 없는 상시 기억은 같은 말을 기간 한정으로 다시 해도 바뀌지 않는다(발화 시각도 그대로 — 기간 밖 우선순위가 번지지 않게). */
+    @Test
+    void 상시_기억을_기간_한정으로_다시_말해도_상시_기억의_발화_시각은_그대로다() {
+        java.time.LocalDate mon = java.time.LocalDate.of(2026, 10, 5);
+        say("평소엔 30분만 할래", T0, 1, new UserContextService.AutoSave("하루 30분만 공부한다", ContextEvidenceType.STATED,
+                COURSE, null, null, "30분만 할래", FactKind.CONSTRAINT, null, null, null, null));
+        say("이번 주도 30분만 할래", T0.plusDays(3), 2, new UserContextService.AutoSave("하루 30분만 공부한다",
+                ContextEvidenceType.STATED, COURSE, mon, mon.plusDays(6), "30분만 할래", FactKind.CONSTRAINT,
+                null, null, null, null));
+
+        assertThat(active(FactKind.CONSTRAINT)).hasSize(2);
+        assertThat(active(FactKind.CONSTRAINT)).filteredOn(r -> r.getScopeEnd() == null).singleElement()
+                .satisfies(r -> assertThat(r.getSaidAt()).isEqualTo(T0));
     }
 
     @Test
@@ -383,6 +421,23 @@ class StudyMemoryPolicyTest {
 
         assertThat(promoted).singleElement().satisfies(r -> assertThat(r.getEvidenceType()).isEqualTo(ContextEvidenceType.STATED));
         assertThat(rows).filteredOn(r -> r.getStatus() == UserContextStatus.ACTIVE).hasSize(1);
+    }
+
+    @Test
+    void 늦게_끝난_옛_턴이_추정을_올리면_발화_시각은_사용자가_그_말을_한_때다() {
+        say("수업 끝나고 복습할 거야", T0.plusMinutes(2), 3, fact("수업 뒤 복습을 원한다", ContextEvidenceType.INFERRED, null,
+                FactKind.PREFERENCE, null, null, null));
+        // 09:01에 보낸 말이 늦게 끝났다 — 확인된 말의 시각은 사용자가 말한 때다. 더 늦은 추정의 시각을 빌리지 않는다
+        // (빌리면 그 사이에 사용자가 실제로 한 다른 말보다 늦은 말처럼 보인다).
+        List<UserContextResponse> promoted = say("수업 뒤 복습 원해", T0.plusMinutes(1), 2, fact("수업 뒤 복습을 원한다",
+                ContextEvidenceType.STATED, "수업 뒤 복습 원해", FactKind.PREFERENCE, null, null, null));
+
+        assertThat(promoted).singleElement()
+                .satisfies(r -> assertThat(r.getEvidenceType()).isEqualTo(ContextEvidenceType.STATED));
+        assertThat(rows).singleElement().satisfies(r -> {
+            assertThat(r.getSaidAt()).isEqualTo(T0.plusMinutes(1));
+            assertThat(r.getSourceMessageId()).isEqualTo(2L);
+        });
     }
 
     @Test

@@ -30,6 +30,9 @@
         <result property="confirmedAt"          column="confirmed_at"/>
         <result property="createdAt"            column="created_at"/>
         <result property="updatedAt"            column="updated_at"/>
+        <result property="version"              column="version"/>
+        <result property="cleanupCheckedVersion" column="cleanup_checked_version"/>
+        <result property="firstSourceMessageId" column="first_source_message_id"/>
     </resultMap>
 
     <insert id="insert" useGeneratedKeys="true" keyProperty="contextId">
@@ -53,7 +56,8 @@
             source_message_id,
             supersedes_context_id,
             confirmed_at,
-            said_at
+            said_at,
+            first_source_message_id
         ) VALUES (
             #{userId},
             #{content},
@@ -74,15 +78,33 @@
             #{sourceMessageId},
             #{supersedesContextId},
             #{confirmedAt},
-            #{saidAt}
+            #{saidAt},
+            COALESCE(#{firstSourceMessageId}, #{sourceMessageId})
         )
     </insert>
+
+    <!--
+        (2026-12-07, 22번 §7) 한 사용자의 기억 변경을 줄 세우는 잠금. 기억을 바꾸는 모든 트랜잭션의 첫 문장이다(사용자 → 과목 → 기억
+        순서). 사용 한도 차감(AiUsageLogMapper.lockUser)과 같은 행이다.
+    -->
+    <select id="lockUser" resultType="long">
+        SELECT user_id FROM users WHERE user_id = #{userId} FOR UPDATE
+    </select>
 
     <select id="findByIdAndUserId" resultMap="userContextResultMap">
         SELECT *
         FROM user_contexts
         WHERE context_id = #{contextId}
           AND user_id    = #{userId}
+    </select>
+
+    <!-- 여러 행을 한 번에(기억 변경 이력 화면, 22번 §7). 남의 행은 빠진다. -->
+    <select id="findByIdsAndUserId" resultMap="userContextResultMap">
+        SELECT *
+        FROM user_contexts
+        WHERE user_id = #{userId}
+          AND context_id IN
+              <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
     </select>
 
     <select id="findByIdAndUserIdForUpdate" resultMap="userContextResultMap">
@@ -98,10 +120,60 @@
         FROM user_contexts
         WHERE user_id = #{userId}
           AND status IN ('ACTIVE', 'STALE')
-        ORDER BY updated_at DESC
+        ORDER BY COALESCE(said_at, created_at) DESC, context_id DESC
         <if test="limit != null">
             LIMIT #{limit}
         </if>
+    </select>
+
+    <!--
+        (2026-12-07, 22번 §9) 상담 [장기 컨텍스트]: 지금 유효한 것(기간이 끝나지 않은 것)과 기간이 끝난 것을 따로 센다 — 지난 기억이
+        지금 기억의 자리를 차지하지 않게. 둘 다 말한 날짜 최신순.
+    -->
+    <select id="findCurrentForConsult" resultMap="userContextResultMap">
+        SELECT *
+        FROM user_contexts
+        WHERE user_id = #{userId}
+          AND status IN ('ACTIVE', 'STALE')
+          AND (scope_end IS NULL OR scope_end &gt;= #{today})
+          <if test="excludeIds != null and excludeIds.size() > 0">
+          AND context_id NOT IN
+              <foreach collection="excludeIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+          </if>
+        ORDER BY COALESCE(said_at, created_at) DESC, context_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="findExpiredForConsult" resultMap="userContextResultMap">
+        SELECT *
+        FROM user_contexts
+        WHERE user_id = #{userId}
+          AND status IN ('ACTIVE', 'STALE')
+          AND scope_end &lt; #{today}
+          <if test="excludeIds != null and excludeIds.size() > 0">
+          AND context_id NOT IN
+              <foreach collection="excludeIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+          </if>
+        ORDER BY COALESCE(said_at, created_at) DESC, context_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <!--
+        (2026-12-07, 22번 §8) 계획 입력의 상시 기준: 기간·과목이 없는 사용자의 말 중 선호·제약이거나 사용자가 승인·확인·고친 것.
+        나머지 기억의 상한(20) 밖에서 싣는다 — 몇 달 전에 말한 상시 선호가 최근 말에 밀려 빠지지 않게.
+    -->
+    <select id="findPersistentForPlan" resultMap="userContextResultMap">
+        SELECT *
+        FROM user_contexts
+        WHERE user_id = #{userId}
+          AND status IN ('ACTIVE', 'STALE')
+          AND scope_start IS NULL AND scope_end IS NULL
+          AND course_id IS NULL
+          AND evidence_type IN ('STATED', 'SELF_REPORT')
+          AND (fact_kind IN ('PREFERENCE', 'CONSTRAINT')
+               OR source_type IN ('USER_CONFIRMED', 'AI_SUGGESTION_APPROVED', 'USER_EDITED'))
+        ORDER BY COALESCE(said_at, created_at) DESC, context_id DESC
+        LIMIT #{limit}
     </select>
 
     <!--
@@ -121,13 +193,36 @@
           )
           AND (scope_end IS NULL OR scope_end &gt;= #{start})
           AND (scope_start IS NULL OR scope_start &lt;= #{end})
-        ORDER BY updated_at DESC
+        ORDER BY COALESCE(said_at, created_at) DESC, context_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <!-- 위와 같되 상시 기준(findPersistentForPlan)에 이미 실은 것을 빼고 센다(22번 §8 — 중복 없이 합친다). -->
+    <select id="findRelevantForPlan" resultMap="userContextResultMap">
+        SELECT *
+        FROM user_contexts
+        WHERE user_id = #{userId}
+          AND status IN ('ACTIVE', 'STALE')
+          AND (course_id IS NULL
+            <if test="courseIds != null and courseIds.size() > 0">
+               OR course_id IN
+               <foreach collection="courseIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </if>
+          )
+          AND (scope_end IS NULL OR scope_end &gt;= #{start})
+          AND (scope_start IS NULL OR scope_start &lt;= #{end})
+          <if test="excludeIds != null and excludeIds.size() > 0">
+          AND context_id NOT IN
+              <foreach collection="excludeIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+          </if>
+        ORDER BY COALESCE(said_at, created_at) DESC, context_id DESC
         LIMIT #{limit}
     </select>
 
     <update id="updateStatusIfIn">
         UPDATE user_contexts
-        SET status = #{toStatus}
+        SET status = #{toStatus},
+            version = version + 1
         WHERE context_id = #{contextId}
           AND user_id    = #{userId}
           AND status IN
@@ -150,7 +245,8 @@
     <update id="withdraw">
         UPDATE user_contexts
         SET status = 'WITHDRAWN',
-            withdrawn_at = #{withdrawnAt}
+            withdrawn_at = #{withdrawnAt},
+            version = version + 1
         WHERE context_id = #{contextId}
           AND user_id    = #{userId}
           AND status IN ('ACTIVE', 'STALE')
@@ -162,7 +258,8 @@
         SET evidence_type = 'STATED',
             status        = 'ACTIVE',
             confirmed_at  = #{confirmedAt},
-            said_at       = #{confirmedAt}
+            said_at       = #{confirmedAt},
+            version       = version + 1
         WHERE context_id = #{contextId}
           AND user_id    = #{userId}
           AND status IN ('ACTIVE', 'STALE')
@@ -182,7 +279,8 @@
     <update id="confirmIfStale">
         UPDATE user_contexts
         SET status       = 'ACTIVE',
-            confirmed_at = #{confirmedAt}
+            confirmed_at = #{confirmedAt},
+            version      = version + 1
         WHERE context_id = #{contextId}
           AND user_id    = #{userId}
           AND status     = 'STALE'
@@ -221,26 +319,89 @@
     <!-- 대체: 옛 행을 SUPERSEDED로. 살아 있는 행만(이미 바뀐 것은 0행). -->
     <!-- 사진의 단원 연결이 바뀌면 그 사진 문맥으로 단원을 채운 살아 있는 기억도 따라간다(과목 잠금 아래 호출). -->
     <update id="retargetPhotoTopic">
-        UPDATE user_contexts SET topic_id = #{topicId}
+        UPDATE user_contexts SET topic_id = #{topicId}, version = version + 1
          WHERE user_id = #{userId} AND topic_photo_id = #{photoId} AND status IN ('ACTIVE', 'STALE')
+           AND NOT (topic_id &lt;=&gt; #{topicId})
     </update>
 
     <update id="supersede">
         UPDATE user_contexts
-        SET status = 'SUPERSEDED'
+        SET status = 'SUPERSEDED',
+            version = version + 1
         WHERE context_id = #{contextId}
           AND user_id    = #{userId}
           AND status IN ('ACTIVE', 'STALE')
     </update>
 
-    <!-- 확인된 같은 내용을 다시 말했다 — 발화 시각만 새로 한다(늦게 끝난 옛 턴이 덮지 못하게). -->
+    <!--
+        (2026-12-07, 22번 §5·§7·§11) 판을 확인하는 상태 전이. 살아 있는 행을 SUPERSEDED·ARCHIVED로 바꾼다. expectedVersion이 있으면
+        그 판일 때만(정리·되돌리기 — 읽은 뒤 바뀐 행은 0행).
+    -->
+    <update id="updateStatusIfVersion">
+        UPDATE user_contexts
+        SET status = #{toStatus},
+            version = version + 1
+        WHERE context_id = #{contextId}
+          AND user_id    = #{userId}
+          AND status IN ('ACTIVE', 'STALE')
+          <if test="expectedVersion != null">AND version = #{expectedVersion}</if>
+    </update>
+
+    <!--
+        되돌리기: 교체·보관·철회된 행을 이전 상태(ACTIVE·STALE)로. 철회 시각을 지워 같은 내용 막음도 풀린다.
+        사용자가 되살린 판은 정리가 본 것으로 적는다(cleanup_checked_version) — 정리가 같은 입력으로 같은 판정을 되풀이해 사용자의
+        되살리기를 되돌리지 않게. cleanup_checked_version을 version보다 먼저 적는다(대입 순서와 무관하게 새 판이 된다).
+    -->
+    <update id="restoreStatus">
+        UPDATE user_contexts
+        SET status = #{toStatus},
+            withdrawn_at = NULL,
+            cleanup_checked_version = version + 1,
+            version = version + 1
+        WHERE context_id = #{contextId}
+          AND user_id    = #{userId}
+          AND status IN ('SUPERSEDED', 'ARCHIVED', 'WITHDRAWN')
+          AND version = #{expectedVersion}
+    </update>
+
+    <!--
+        기간 바꾸기(정리의 SCOPE, 되돌리기). 살아 있는 행이 그 판일 때만. 바꾼 판을 정리가 본 것으로 적는다 — 정리의 SCOPE는 그 변경으로
+        생긴 판을 적어야 하고(22번 §11), 사용자가 되돌린 기간은 정리가 다시 붙이지 않는다.
+    -->
+    <update id="updateScopeIfVersion">
+        UPDATE user_contexts
+        SET scope_start = #{scopeStart},
+            scope_end   = #{scopeEnd},
+            cleanup_checked_version = version + 1,
+            version     = version + 1
+        WHERE context_id = #{contextId}
+          AND user_id    = #{userId}
+          AND status IN ('ACTIVE', 'STALE')
+          AND version = #{expectedVersion}
+    </update>
+
+    <!--
+        정리가 이 판을 봤다는 기록(22번 §11). 판도 갱신 시각도 올리지 않는다 — 보는 것은 바꾸는 것이 아니다.
+        updated_at = updated_at: ON UPDATE CURRENT_TIMESTAMP를 막는다.
+    -->
+    <update id="markCleanupChecked">
+        UPDATE user_contexts
+        SET cleanup_checked_version = version,
+            updated_at = updated_at
+        WHERE context_id = #{contextId}
+          AND user_id    = #{userId}
+          AND version    = #{version}
+    </update>
+
+    <!--
+        확인된 같은 내용을 같은 범위로 다시 말했다 — 발화 시각만 새로 한다(늦게 끝난 옛 턴이 덮지 못하게). 범위는 바꾸지 않는다
+        (2026-12-07, 22번 §6: 범위가 다르면 새 행이다).
+    -->
     <update id="touchSaid">
         UPDATE user_contexts
         SET said_at           = #{saidAt},
-            source_message_id = COALESCE(#{sourceMessageId}, source_message_id)
-            <if test="scopeStart != null or scopeEnd != null">
-            , scope_start = #{scopeStart}, scope_end = #{scopeEnd}
-            </if>
+            source_message_id = COALESCE(#{sourceMessageId}, source_message_id),
+            version           = version + 1
         WHERE context_id = #{contextId}
           AND user_id    = #{userId}
           AND status IN ('ACTIVE', 'STALE')
@@ -266,7 +427,8 @@
             status            = 'ACTIVE',
             confirmed_at      = #{saidAt},
             said_at           = #{saidAt},
-            source_message_id = COALESCE(#{sourceMessageId}, source_message_id)
+            source_message_id = COALESCE(#{sourceMessageId}, source_message_id),
+            version           = version + 1
         WHERE context_id = #{contextId}
           AND user_id    = #{userId}
           AND evidence_type = 'INFERRED'

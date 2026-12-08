@@ -66,9 +66,11 @@ PENDING_MIGRATIONS=(
     "docs/sql/2026-09-29-learning-flow.sql"
     "docs/sql/2026-10-04-textbook-web-toc.sql"
     "docs/sql/2026-10-26-change-bundles.sql"
+    "docs/sql/2026-12-07-memory-lifespan.sql"
 )
+# 마이그레이션 파일은 UTF-8이다. 문자 집합을 적지 않으면 Windows 클라이언트가 다른 인코딩으로 읽어 한글 주석(COMMENT)이 깨진다.
 for migration in "${PENDING_MIGRATIONS[@]}"; do
-    "$MYSQL_BIN/mysql" -u "$USER_NAME" "$TARGET_DB" < "$migration"
+    "$MYSQL_BIN/mysql" -u "$USER_NAME" --default-character-set=utf8mb4 "$TARGET_DB" < "$migration"
     echo "적용: $migration"
 done
 

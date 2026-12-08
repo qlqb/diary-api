@@ -30,6 +30,9 @@ import java.util.List;
  *
  * 이 서비스는 "이사했으니 이동시간을 무효로 해야 한다" 같은 의미 판단을 하지 않는다 —
  * 그 판단은 AI의 몫이고, 여기서는 계약 형태(필수 필드·길이·소유권·상태 전이 가능 여부)만 본다.
+ *
+ * (2026-12-07, 설계 22번 §7) 상담은 이 후보를 더 만들지 않는다(기억은 상담 턴이 바로 저장하고 replaces로 바꾼다). 이미 떠 있는
+ * 후보는 예전처럼 승인·거절할 수 있다 — 적용은 다른 기억 변경과 같은 사용자 잠금을 잡고, 교체·보관은 이력에 USER로 남긴다.
  */
 @Slf4j
 @Service
@@ -175,6 +178,8 @@ public class ContextChangeSuggestionService {
      */
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public ContextSuggestionResponse apply(Long suggestionId, Long userId) {
+        // 기억을 바꾸는 다른 길과 한 줄에 선다(사용자 → 후보 → 과목 → 기억, 22번 §7).
+        userContextMapper.lockUser(userId);
         AiContextChangeSuggestion suggestion = suggestionMapper.findByIdAndUserIdForUpdate(suggestionId, userId);
         if (suggestion == null) {
             throw new NotFoundException(ErrorCode.CONTEXT_SUGGESTION_NOT_FOUND);
@@ -192,7 +197,10 @@ public class ContextChangeSuggestionService {
         if (courseId != null && courseMapper != null) {
             courseMapper.findByIdAndUserIdForUpdate(courseId, userId);
         }
+        UserContext before = suggestion.getTargetContextId() == null ? null
+                : userContextMapper.findByIdAndUserId(suggestion.getTargetContextId(), userId);
         Long resultingContextId = executeOperation(suggestion, userId, now);
+        recordChange(userId, suggestion, before, resultingContextId);
         if (courseId != null && memoryEvents != null) {
             memoryEvents.syncCourse(userId, courseId);
         }
@@ -222,6 +230,7 @@ public class ContextChangeSuggestionService {
      */
     @Transactional
     public UserContext recordUserConfirmed(Long userId, String content) {
+        userContextMapper.lockUser(userId); // 기억 쓰기의 같은 줄(22번 §7)
         UserContext created = UserContext.builder()
                 .userId(userId)
                 .content(content)
@@ -239,6 +248,48 @@ public class ContextChangeSuggestionService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.jungwoo.project.memo.learning.events.MemoryEventRecorder memoryEvents;
+
+    /** 기억 변경 이력(22번 §7). 없으면(옛 단위 테스트) 이력 없이 적용한다. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private UserContextChangeMapper changeMapper;
+
+    void setChangeMapper(UserContextChangeMapper changeMapper) {
+        this.changeMapper = changeMapper;
+    }
+
+    /**
+     * 사용자가 승인해 있던 기억이 바뀌었다 — 교체(SUPERSEDE)·보관(ARCHIVE)을 이력에 USER로 남긴다(되살릴 수 있게). 확인·확인 필요
+     * 표시는 상태가 살아 있는 채라 이력에 넣지 않는다(판만 오른다).
+     */
+    private void recordChange(Long userId, AiContextChangeSuggestion suggestion, UserContext before, Long resultingContextId) {
+        if (changeMapper == null || before == null) {
+            return;
+        }
+        String action = switch (suggestion.getOperation()) {
+            case SUPERSEDE -> com.jungwoo.project.memo.ai.domain.UserContextChange.REPLACED;
+            case ARCHIVE -> com.jungwoo.project.memo.ai.domain.UserContextChange.ARCHIVED;
+            default -> null;
+        };
+        if (action == null) {
+            return;
+        }
+        boolean replaced = com.jungwoo.project.memo.ai.domain.UserContextChange.REPLACED.equals(action);
+        UserContext old = userContextMapper.findByIdAndUserId(before.getContextId(), userId);
+        UserContext next = replaced && resultingContextId != null
+                ? userContextMapper.findByIdAndUserId(resultingContextId, userId) : null;
+        changeMapper.insert(com.jungwoo.project.memo.ai.domain.UserContextChange.builder()
+                .userId(userId).contextId(before.getContextId())
+                .newContextId(next == null ? null : next.getContextId()).newCreated(next != null)
+                .action(action).actor(com.jungwoo.project.memo.ai.domain.UserContextChange.ACTOR_USER)
+                .prevStatus(before.getStatus() == UserContextStatus.STALE ? "STALE" : "ACTIVE")
+                .prevScopeStart(before.getScopeStart()).prevScopeEnd(before.getScopeEnd())
+                .newScopeStart(next == null ? before.getScopeStart() : next.getScopeStart())
+                .newScopeEnd(next == null ? before.getScopeEnd() : next.getScopeEnd())
+                .contextVersion(old == null ? null : old.getVersion())
+                .newContextVersion(next == null ? null : next.getVersion())
+                .reason("예전 승인 카드 적용").sourceMessageId(suggestion.getSourceMessageId())
+                .build());
+    }
 
     private Long courseOfTarget(AiContextChangeSuggestion suggestion, Long userId) {
         if (suggestion.getTargetContextId() == null) {

@@ -109,6 +109,36 @@ class UserMemoryExtractorTest {
     }
 
     @Test
+    void 과목_사실이_아닌_계획_요청_조각은_뽑지_않는다() {
+        // (2026-12-06 실제 대화) 발화 한 줄만 본 추출이 이 조각들을 목표·제약으로 영구 저장했고, 다음 계획 초안이 그것을 확인된
+        // 사실로 따라 기간 첫 이틀에만 채워졌다. 대화를 보지 않는 추출은 과목 사실만 뽑는다.
+        modelSays("""
+                {"memory":[
+                  {"text":"다음주 시험인데","evidenceType":"STATED","quote":"다음주 시험인데","kind":"CONSTRAINT"},
+                  {"text":"9~14주차 한번에 훑는 거 위주로 계획한번 짜봐","evidenceType":"STATED",
+                   "quote":"9~14주차 한번에 훑는 거 위주로 계획한번 짜봐","kind":"GOAL"},
+                  {"text":"다음주 시험인데","evidenceType":"STATED","quote":"다음주 시험인데","kind":"OTHER"},
+                  {"text":"다음주 시험인데","evidenceType":"STATED","quote":"다음주 시험인데"}
+                ]}
+                """);
+        assertThat(extractor.extract(USER, null, "다음주 시험인데 9~14주차 한번에 훑는 거 위주로 계획한번 짜봐")).isEmpty();
+
+        ArgumentCaptor<String> system = ArgumentCaptor.forClass(String.class);
+        verify(client).streamTurn(system.capture(), anyString(), anyInt(), any());
+        assertThat(system.getValue()).contains("이 넷만 뽑는다").doesNotContain("| GOAL");
+
+        // 선호와 진도가 섞인 말이면 진도만 남는다.
+        modelSays("""
+                {"memory":[
+                  {"text":"복습은 안넣어도 돼","evidenceType":"STATED","quote":"복습은 안넣어도 돼","kind":"PREFERENCE"},
+                  {"text":"Unit 4까지 나갔어","evidenceType":"STATED","quote":"Unit 4까지 나갔어","kind":"PROGRESS"}
+                ]}
+                """);
+        assertThat(extractor.extract(USER, COURSE, "복습은 안넣어도 돼 오늘 Unit 4까지 나갔어"))
+                .extracting(ConsultOut.MemoryOut::kind).containsExactly("PROGRESS");
+    }
+
+    @Test
     void 기억할_신호가_없는_발화나_하루_상한에서는_부르지_않고_실패는_빈_목록이다() {
         assertThat(extractor.extract(USER, COURSE, "고마워")).isEmpty();
         when(usage.countSince(eq(USER), eq(UserMemoryExtractor.FEATURE), any())).thenReturn(40);

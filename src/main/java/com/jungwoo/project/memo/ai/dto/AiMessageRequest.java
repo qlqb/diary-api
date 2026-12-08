@@ -36,6 +36,16 @@ public class AiMessageRequest {
      */
     private Long focusExecutionItemId;
 
+    /**
+     * 일정 탭의 일정표에서 사용자가 끌어서·눌러서 고른 실행 항목(execution_items)들. 선택값이다. 일반 상담 턴(AUTO)에서 서버가 그
+     * 항목들을 [일정표에서 고른 일정] 블록으로 컨텍스트에 더한다 — 입력창의 글("고른 일정 12개를 다시 배치해줘")만으로는 어느 항목인지
+     * 알 수 없다. 남의 항목·지운 항목은 오류 없이 빠진다.
+     */
+    private java.util.List<Long> selectedExecutionItemIds;
+
+    /** 고른 일정을 다시 배치할 기간의 끝(포함). selectedExecutionItemIds와 함께 온다. 없어도 된다. */
+    private LocalDate replanUntilDate;
+
     @Builder.Default
     private RequestedAction requestedAction = RequestedAction.AUTO;
 

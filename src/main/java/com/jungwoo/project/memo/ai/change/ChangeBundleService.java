@@ -432,10 +432,21 @@ public class ChangeBundleService {
                     || !Boolean.TRUE.equals(bySeq.get(d).getSelected()));
             out.add(new ChangeBundleView.Item(item.getItemId(), item.getSeq(), item.getOpType(), item.getTargetKey(),
                     item.getSummary(), depends(item), item.getOrigin(), Boolean.TRUE.equals(item.getSelected()),
-                    item.getStatus(), item.getCheckCode(), item.getCheckMessage(), blocked, readMap(item.getResultJson())));
+                    item.getStatus(), item.getCheckCode(), item.getCheckMessage(), blocked, readMap(item.getResultJson()),
+                    moveOf(item)));
         }
         return new ChangeBundleView(bundle.getBundleId(), bundle.getConversationId(), bundle.getSourceMessageId(),
                 bundle.getStatus(), bundle.getRevision(), out, readMap(bundle.getApplyResultJson()));
+    }
+
+    /** 옮기기 항목의 원래·새 자리. 저장된 op를 못 읽어도 카드는 글 한 줄(summary)로 보이면 되므로 실패는 null로 둔다. */
+    private ChangeBundleView.Move moveOf(ChangeBundleRows.Item item) {
+        try {
+            return registry.read(item.getOpType(), item.getOpJson()).move();
+        } catch (RuntimeException e) {
+            log.warn("변경 항목의 옮기기 모양을 읽지 못함: itemId={}, {}", item.getItemId(), e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     private static List<Integer> depends(ChangeBundleRows.Item item) {

@@ -32,6 +32,10 @@ public enum MaterialFileFormat {
      */
     SH("sh", "text/plain", Signature.TEXT),
     /**
+     * C 소스. C++과 같이 <b>컴파일·실행하지 않는 텍스트 자료</b>로만 읽는다(PlainTextExtractor). 헤더(.h)는 아래 H가 C·C++ 함께 받는다.
+     */
+    C("c", "text/plain", Signature.TEXT),
+    /**
      * C++ 소스·헤더. .sh와 같이 <b>컴파일·실행하지 않는 텍스트 자료</b>로만 읽는다(PlainTextExtractor). 확장자가 여럿이라
      * 형식도 여럿이고, 저장 content type은 브라우저가 소스를 다른 형식으로 해석하지 않게 모두 text/plain이다.
      */
@@ -39,7 +43,17 @@ public enum MaterialFileFormat {
     CC("cc", "text/plain", Signature.TEXT),
     CXX("cxx", "text/plain", Signature.TEXT),
     H("h", "text/plain", Signature.TEXT),
-    HPP("hpp", "text/plain", Signature.TEXT);
+    HPP("hpp", "text/plain", Signature.TEXT),
+    /**
+     * JSP 페이지. 서버에서 돌리지 않고 <b>텍스트 자료</b>로만 읽는다(PlainTextExtractor). 저장 content type을 text/plain으로 두어
+     * 파일 응답이 HTML·스크립트로 해석되지 않게 한다.
+     */
+    JSP("jsp", "text/plain", Signature.TEXT),
+    /**
+     * XML 문서(설정·매핑·데이터 파일). XML로 파싱하지 않고 <b>평문 텍스트 자료</b>로만 읽는다(PlainTextExtractor) — 외부 엔티티·DTD를
+     * 따라가지 않는다. 저장 content type은 text/plain이라 내려받을 때 브라우저가 XML/XSLT로 해석하지 않는다.
+     */
+    XML("xml", "text/plain", Signature.TEXT);
 
     /** 시그니처 확인에 읽는 앞머리 길이. ipynb는 BOM·공백 뒤의 '{'를 봐야 해서 넉넉히 읽는다. */
     public static final int HEADER_BYTES = 64;

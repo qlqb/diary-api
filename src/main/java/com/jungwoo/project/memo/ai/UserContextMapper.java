@@ -15,7 +15,57 @@ public interface UserContextMapper {
 
     void insert(UserContext context);
 
+    /**
+     * (2026-12-07, 설계 22번 §7) 한 사용자의 기억 변경을 줄 세운다(users 행 FOR UPDATE). 기억을 바꾸는 트랜잭션의 첫 문장으로
+     * 부른다 — 순서는 사용자 → 과목 → 기억.
+     */
+    Long lockUser(@Param("userId") Long userId);
+
+    /** 상담 [장기 컨텍스트]: 기간이 끝나지 않은 살아 있는 기억, 말한 날짜 최신순(22번 §9). */
+    List<UserContext> findCurrentForConsult(@Param("userId") Long userId, @Param("today") java.time.LocalDate today,
+                                            @Param("excludeIds") java.util.Collection<Long> excludeIds,
+                                            @Param("limit") int limit);
+
+    /** 상담 [장기 컨텍스트]의 "지난 기간": 기간이 끝난 살아 있는 기억, 말한 날짜 최신순. */
+    List<UserContext> findExpiredForConsult(@Param("userId") Long userId, @Param("today") java.time.LocalDate today,
+                                            @Param("excludeIds") java.util.Collection<Long> excludeIds,
+                                            @Param("limit") int limit);
+
+    /** 계획 입력의 상시 기준(22번 §8): 기간·과목 없는 사용자의 말 중 선호·제약이거나 사용자가 승인·확인·고친 것. */
+    List<UserContext> findPersistentForPlan(@Param("userId") Long userId, @Param("limit") int limit);
+
+    /** 계획 입력의 나머지: {@link #findActiveAndStaleForPlan}과 같되 excludeIds(상시 기준에 실은 것)를 빼고 센다. */
+    List<UserContext> findRelevantForPlan(@Param("userId") Long userId,
+                                          @Param("courseIds") java.util.Collection<Long> courseIds,
+                                          @Param("start") java.time.LocalDate start,
+                                          @Param("end") java.time.LocalDate end,
+                                          @Param("excludeIds") java.util.Collection<Long> excludeIds,
+                                          @Param("limit") int limit);
+
+    /** 살아 있는 행을 toStatus(SUPERSEDED·ARCHIVED)로. expectedVersion이 있으면 그 판일 때만. */
+    int updateStatusIfVersion(@Param("contextId") Long contextId, @Param("userId") Long userId,
+                              @Param("toStatus") UserContextStatus toStatus,
+                              @Param("expectedVersion") Integer expectedVersion);
+
+    /** 되돌리기: 교체·보관·철회된 행을 toStatus(ACTIVE·STALE)로, 그 판일 때만. 철회 막음도 풀린다. */
+    int restoreStatus(@Param("contextId") Long contextId, @Param("userId") Long userId,
+                      @Param("toStatus") UserContextStatus toStatus, @Param("expectedVersion") Integer expectedVersion);
+
+    /** 살아 있는 행의 기간을 바꾼다(정리의 SCOPE·되돌리기), 그 판일 때만. */
+    int updateScopeIfVersion(@Param("contextId") Long contextId, @Param("userId") Long userId,
+                             @Param("scopeStart") java.time.LocalDate scopeStart,
+                             @Param("scopeEnd") java.time.LocalDate scopeEnd,
+                             @Param("expectedVersion") Integer expectedVersion);
+
+    /** 정리가 이 판을 봤다(판·갱신 시각은 그대로). 행의 판이 version일 때만 1행. */
+    int markCleanupChecked(@Param("contextId") Long contextId, @Param("userId") Long userId,
+                           @Param("version") Integer version);
+
     UserContext findByIdAndUserId(@Param("contextId") Long contextId, @Param("userId") Long userId);
+
+    /** 여러 행을 한 번에(기억 변경 이력 화면). 남의 행은 빠진다. 비어 있으면 호출하지 않는다. */
+    List<UserContext> findByIdsAndUserId(@Param("userId") Long userId,
+                                         @Param("ids") java.util.Collection<Long> ids);
 
     /** apply 트랜잭션에서 행 잠금을 건다. */
     UserContext findByIdAndUserIdForUpdate(@Param("contextId") Long contextId, @Param("userId") Long userId);
@@ -66,9 +116,9 @@ public interface UserContextMapper {
 
     List<UserContext> findLegacyWithdrawnByUserId(@Param("userId") Long userId);
 
+    /** 같은 말을 같은 범위로 다시 했다 — 발화 시각·마지막 출처만 새로 한다(범위는 그대로, 22번 §6). */
     int touchSaid(@Param("contextId") Long contextId, @Param("userId") Long userId,
-                  @Param("saidAt") LocalDateTime saidAt, @Param("sourceMessageId") Long sourceMessageId,
-                  @Param("scopeStart") java.time.LocalDate scopeStart, @Param("scopeEnd") java.time.LocalDate scopeEnd);
+                  @Param("saidAt") LocalDateTime saidAt, @Param("sourceMessageId") Long sourceMessageId);
 
     List<Long> findRecentFactCourseIds(@Param("userId") Long userId, @Param("limit") int limit);
 

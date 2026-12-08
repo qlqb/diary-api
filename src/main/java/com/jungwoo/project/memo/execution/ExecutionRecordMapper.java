@@ -1,11 +1,13 @@
 package com.jungwoo.project.memo.execution;
 
 import com.jungwoo.project.memo.execution.dto.ExecutionRecordResponse;
+import com.jungwoo.project.memo.execution.dto.SlotHistoryRow;
 import com.jungwoo.project.memo.execution.domain.ExecutionRecord;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Mapper
@@ -39,5 +41,17 @@ public interface ExecutionRecordMapper {
     List<ExecutionRecord> findByExecutionItemIds(
             @Param("userId") Long userId,
             @Param("executionItemIds") List<Long> executionItemIds
+    );
+
+    /**
+     * 자리 기록(분량 사실층)의 원재료. 주어진 과목들의, 시각이 정해져 있던 실행 조각 중 기간 안에 시작한 것을
+     * 기록 전부와 함께 돌려준다(최신 1건 고르기와 쓸 수 있는 기록인지 판단은 서비스가 한다). 요일·시간대도 서비스가 거른다 —
+     * 지난 4주 한 사용자 분량이라 SQL에서 요일 함수를 쓸 이유가 없다(DB 방언에도 묶이지 않는다).
+     */
+    List<SlotHistoryRow> findSlotHistoryRows(
+            @Param("userId") Long userId,
+            @Param("courseIds") List<Long> courseIds,
+            @Param("fromInclusive") LocalDateTime fromInclusive,
+            @Param("toExclusive") LocalDateTime toExclusive
     );
 }

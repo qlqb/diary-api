@@ -60,8 +60,9 @@ class TurnWorkspaceTest {
     @Test
     void 도구_결과는_상한까지만_남기고_잘렸다고_표시한다() {
         TurnWorkspace ws = ws();
+        // 상한이 바뀌어도 넘치게 넣는다(2026-12-05에 12000자 → 60000자로 올렸다)
         String big = "x".repeat(1400);
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < TurnWorkspace.MAX_DETAIL_CHARS / 1400 + 3; i++) {
             ws.detail("find_schedule", big);
         }
         List<String> d = ws.details();
