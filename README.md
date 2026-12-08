@@ -96,7 +96,7 @@ AI 오늘 제안 기능은 다음 환경변수를 선택적으로 사용합니�
 ```powershell
 $env:AI_PROVIDER="openai"
 $env:OPENAI_API_KEY="your-openai-api-key"
-$env:OPENAI_MODEL="gpt-5-mini"
+$env:OPENAI_MODEL="gpt-5.6-luna"
 ```
 
 ## 실행과 테스트
