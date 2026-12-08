@@ -1,6 +1,6 @@
 # SCHEMA — 테이블 요약 (diary-api, MariaDB)
 
-테이블 71개 = `docs/sql/*.sql`의 `CREATE TABLE` 71개. 그중 8개(※ 표시)는 마이그레이션이 아니라 2026-11-02에 DB에서 뜬 구조 스냅샷 `2026-11-02-existing-tables-snapshot.sql`(적용용 아님)에만 있다.
+테이블 75개 = `docs/sql/*.sql`의 `CREATE TABLE` 75개. 그중 8개(※ 표시)는 마이그레이션이 아니라 2026-11-02에 DB에서 뜬 구조 스냅샷 `2026-11-02-existing-tables-snapshot.sql`(적용용 아님)에만 있다.
 전체 DDL은 싣지 않는다 — 필요하면 해당 마이그레이션 파일이나 `docs/product/05-database.md`를 첨부한다.
 
 - 표기: `열(값|값)` = CHECK 또는 문서로 고정된 enum 값. `created_at`·`updated_at`·`user_id`는 생략(user_id 없는 표는 아래 목록). PK는 첫 열이며 다를 때만 `PK(..)`로 적는다. UK = 유일, IX = 인덱스.
@@ -31,6 +31,7 @@
 ### execution_items
 실행 항목 — Todo·ScheduleBlock 통합 원본. 배치 3종(UNSCHEDULED/DATE_ONLY/TIME_FIXED) · `※ 스냅샷, 05 §7`
 - 열: execution_item_id, source_execution_item_id, title, description, placement_type(UNSCHEDULED|DATE_ONLY|TIME_FIXED), scheduled_date, scheduled_start_at, scheduled_end_at, expected_minutes, status(PLANNED|PARTIAL|HOLD|DONE|CANCELLED), priority(MUST|SHOULD|OPTIONAL), order_index, routine_id, origin_type, modified_after_creation, version, is_deleted, topic_id, course_id, plan_version_id, planning_start_date, planning_end_date, deadline_at
+- deadline_at: 2026-12-08부터 새로 쓰지 않는다(관계는 schedule_relations). 그때까지의 값은 백업한 뒤 비웠다 · `2026-12-08-clear-baseless-deadlines`
 - 참조: routine_id→routines, topic_id→course_topics, course_id→courses, plan_version_id→plan_versions
 
 ### execution_records
@@ -42,6 +43,17 @@
 실행 항목 상태 변화 이벤트(완료·부분·미수행은 record로 남김) · `※ 스냅샷, 05 §9`
 - 열: execution_item_event_id, execution_item_id, related_execution_item_id, event_type, reason, before_state, after_state, before_version, after_version, actor_type(USER|AI|SYSTEM|MIGRATION|UNKNOWN), occurred_at
 - 참조: execution_item_id→execution_items
+
+### schedule_relations
+항목과 다른 일정의 앞뒤 관계("자료구조 시험 전"). 대상은 가리키고 시각은 스냅숏으로만 둔다 — 확인·배치는 대상을 다시 읽는다(설계 23번) · `2026-12-08-schedule-relations`
+- 열: relation_id, execution_item_id, kind(BEFORE|AFTER), target_type(ROUTINE|COMMITMENT|ASSIGNMENT|ITEM|TIME), target_key, target_routine_id, target_source_date, target_commitment_id, target_assignment_id, target_execution_item_id, target_start_at, target_end_at, target_title, label, basis(PLAN_AI|USER), plan_version_id, acknowledged_bound_at, acknowledged_at
+- BEFORE는 대상 시작, AFTER는 대상 끝이 경계. ROUTINE은 (반복 일정, 그 회차의 원래 날짜)로 가리킨다. TIME·ASSIGNMENT는 시작=끝
+- acknowledged_bound_at·acknowledged_at: 관계 말풍선의 [그대로 두기] 때의 경계와 시각. 지금 경계와 같으면 다시 알리지 않는다(시험 시각이 바뀌면 다시 알림) · `2026-12-08-relation-acknowledgements`
+- UK(execution_item_id,kind,target_key) IX(user_id,execution_item_id) · 참조: execution_item_id·target_execution_item_id→execution_items, target_routine_id→routines, target_commitment_id→one_off_commitments, target_assignment_id→course_assignments, plan_version_id→plan_versions
+
+### execution_item_deadline_backup_20261208
+일회성 정리 전 execution_items.deadline_at 백업(74행). 코드는 읽지 않는다 — 되돌릴 때만 · `2026-12-08-clear-baseless-deadlines`
+- 열: execution_item_id, user_id, deadline_at, backed_up_at
 
 ## 기간 계획
 

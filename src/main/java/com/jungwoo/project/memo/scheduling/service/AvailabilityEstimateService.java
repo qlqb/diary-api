@@ -151,7 +151,7 @@ public class AvailabilityEstimateService {
                 routineOccurrenceService.expand(userId, horizonStart, busyEnd, sc.routines())) {
             hardBusy.add(new Interval(occurrence.startAt(), occurrence.endAt()));
             busyWindows.add(new BusyWindow(occurrence.startAt(), occurrence.endAt(),
-                    occurrence.title(), BusySource.ROUTINE_OCCURRENCE, occurrence.routineId()));
+                    occurrence.title(), BusySource.ROUTINE_OCCURRENCE, occurrence.routineId(), occurrence.sourceDate()));
         }
 
         /*

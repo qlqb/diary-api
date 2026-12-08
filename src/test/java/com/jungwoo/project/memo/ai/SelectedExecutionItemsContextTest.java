@@ -16,11 +16,13 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -64,6 +66,37 @@ class SelectedExecutionItemsContextTest {
         assertThat(block.indexOf(first)).isLessThan(block.indexOf(second));
         assertThat(block.indexOf(second)).isLessThan(block.indexOf(third));
         assertThat(block).doesNotContain("싣지 못했다").endsWith("\n");
+    }
+
+    /** (2026-12-08, 설계 23번) 계획 때 건 관계를 줄 끝에 적는다 — 상담이 "시험 전" 항목을 시험 뒤로 옮기지 않게. */
+    @Test
+    void 관계가_걸린_항목은_줄_끝에_관계를_적는다() {
+        com.jungwoo.project.memo.relation.ScheduleRelationService relations =
+                mock(com.jungwoo.project.memo.relation.ScheduleRelationService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(context, "scheduleRelationService", relations);
+        when(executionItemMapper.findByIdAndUserId(13818L, USER_ID))
+                .thenReturn(timed(13818L, "자료구조 · 9주차 자료 훑기", TODAY, 10, 20, 60));
+        when(relations.notesForItems(eq(USER_ID), eq(List.of(13818L)), eq(NOW)))
+                .thenReturn(Map.of(13818L, "자료구조 시험(12/8 화 14:00) 전"));
+
+        String block = context.block(USER_ID, List.of(13818L), UNTIL, NOW);
+
+        assertThat(block).contains("- #13818 2026-12-05 10:20~11:20 자료구조 · 9주차 자료 훑기 "
+                + "[PLANNED, MUST, 60분, 예정 시간 지남, 관계: 자료구조 시험(12/8 화 14:00) 전]\n");
+    }
+
+    @Test
+    void 관계를_못_읽어도_블록은_관계_없이_실린다() {
+        com.jungwoo.project.memo.relation.ScheduleRelationService relations =
+                mock(com.jungwoo.project.memo.relation.ScheduleRelationService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(context, "scheduleRelationService", relations);
+        when(executionItemMapper.findByIdAndUserId(13818L, USER_ID))
+                .thenReturn(timed(13818L, "자료구조 · 9주차 자료 훑기", TODAY, 10, 20, 60));
+        when(relations.notesForItems(any(), any(), any())).thenThrow(new IllegalStateException("관계 조회 실패"));
+
+        String block = context.block(USER_ID, List.of(13818L), UNTIL, NOW);
+
+        assertThat(block).contains("- #13818 2026-12-05 10:20~11:20 자료구조 · 9주차 자료 훑기 [PLANNED, MUST, 60분, 예정 시간 지남]\n");
     }
 
     @Test

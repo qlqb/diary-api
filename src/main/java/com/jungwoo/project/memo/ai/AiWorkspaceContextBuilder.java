@@ -157,6 +157,10 @@ public class AiWorkspaceContextBuilder {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.jungwoo.project.memo.course.textbook.web.TextbookLookupMapper textbookLookupMapper;
 
+    /** (2026-12-08) 항목에 걸린 관계(설계 23번)를 항목 줄에 "관계: …"로 적는다. 없으면(단위 테스트) 적지 않는다. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.jungwoo.project.memo.relation.ScheduleRelationService scheduleRelationService;
+
     /**
      * 학습 항목의 기록 상태를 말로. "기록 없음"은 모른다는 뜻이지 안 배웠다는 뜻이 아니다(실제 수업 진도도 아니다).
      */
@@ -807,8 +811,9 @@ public class AiWorkspaceContextBuilder {
             sb.append("이 프로젝트로 잡힌 실행 항목: 없음\n");
         } else {
             sb.append("이 프로젝트로 잡힌 실행 항목:\n");
+            Map<Long, String> relations = relationNotes(scheduleRelationService, userId, related, LocalDateTime.now());
             for (ExecutionItem item : related) {
-                sb.append(renderExecutionLine(item, null));
+                sb.append(renderExecutionLine(item, null, null, relations.get(item.getExecutionItemId())));
             }
         }
         sb.append('\n');
@@ -885,8 +890,9 @@ public class AiWorkspaceContextBuilder {
             sb.append("오늘 잡힌 항목이 없다.\n");
         } else {
             long overdueCount = items.stream().filter(item -> isOverdue(item, now)).count();
+            Map<Long, String> relations = relationNotes(scheduleRelationService, userId, items, now);
             for (ExecutionItem item : items) {
-                sb.append(renderExecutionLine(item, projectTitles, now));
+                sb.append(renderExecutionLine(item, projectTitles, now, relations.get(item.getExecutionItemId())));
             }
             if (overdueCount > 0) {
                 sb.append("예정 시간이 이미 지났는데 아직 결론이 나지 않은 항목이 ").append(overdueCount)
@@ -922,8 +928,9 @@ public class AiWorkspaceContextBuilder {
         if (items.isEmpty()) {
             sb.append("이번 주에 잡힌 실행 항목이 없다.\n");
         } else {
+            Map<Long, String> relations = relationNotes(scheduleRelationService, userId, items, LocalDateTime.now());
             for (ExecutionItem item : items) {
-                sb.append(renderExecutionLine(item, projectTitles));
+                sb.append(renderExecutionLine(item, projectTitles, null, relations.get(item.getExecutionItemId())));
             }
         }
         appendFixedRealityLines(sb, userId, monday, sunday);
@@ -1047,12 +1054,17 @@ public class AiWorkspaceContextBuilder {
      * 이미 DONE/CANCELLED인 항목도 그대로 보여준다 — "오늘 뭘 했는지"가 남은 오늘을 조정하는
      * 판단 근거이기 때문이다(대신 상태를 명시한다).
      */
-    private String renderExecutionLine(ExecutionItem item, Map<Long, String> projectTitles) {
-        return renderExecutionLine(item, projectTitles, null);
-    }
-
     /** static인 이유: [지금 같이 하는 항목] 블록(FocusExecutionItemContext)도 같은 줄 모양으로 항목을 적는다. */
     static String renderExecutionLine(ExecutionItem item, Map<Long, String> projectTitles, LocalDateTime now) {
+        return renderExecutionLine(item, projectTitles, now, null);
+    }
+
+    /**
+     * @param relationNote (2026-12-08) 이 항목에 걸린 관계("자료구조 시험(12/8 화 14:00) 전"). 계획 AI가 건 연결이라 상담이 옮길 때
+     *                     참고한다. 없으면 null
+     */
+    static String renderExecutionLine(ExecutionItem item, Map<Long, String> projectTitles, LocalDateTime now,
+                                      String relationNote) {
         StringBuilder line = new StringBuilder();
         line.append("- #").append(item.getExecutionItemId()).append(' ');
         if (item.getScheduledDate() != null) {
@@ -1080,8 +1092,29 @@ public class AiWorkspaceContextBuilder {
         if (projectTitle != null) {
             line.append(", 프로젝트: ").append(projectTitle);
         }
+        if (relationNote != null && !relationNote.isBlank()) {
+            line.append(", 관계: ").append(relationNote);
+        }
         line.append("]\n");
         return line.toString();
+    }
+
+    /**
+     * (2026-12-08) 항목별 관계 메모. 관계를 못 읽어도 상담은 가야 하므로 실패하면 메모 없이 간다. static인 이유: 같이 공부·고른 일정
+     * 블록도 같은 메모를 붙인다.
+     */
+    static Map<Long, String> relationNotes(com.jungwoo.project.memo.relation.ScheduleRelationService service,
+                                           Long userId, List<ExecutionItem> items, LocalDateTime now) {
+        if (service == null || items == null || items.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return service.notesForItems(userId, items.stream().map(ExecutionItem::getExecutionItemId)
+                    .filter(java.util.Objects::nonNull).toList(), now);
+        } catch (RuntimeException e) {
+            log.warn("상담 맥락: 항목 관계를 읽지 못해 관계 없이 싣는다. userId={}, {}", userId, e.getClass().getSimpleName());
+            return Map.of();
+        }
     }
 
     private Map<Long, String> projectTitlesOf(Long userId, List<ExecutionItem> items) {

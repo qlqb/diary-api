@@ -3,7 +3,7 @@
 컨트롤러 매핑 애너테이션에서 기계 추출했다. 1행 = 1엔드포인트, 클래스 레벨 `@RequestMapping` prefix는 경로에 합성했다.
 요청·응답 본문은 싣지 않는다 — 필요하면 `docs/api-spec.md`(변경 이력형 상세)·`docs/openapi.yaml`·해당 컨트롤러를 첨부한다.
 
-- 컨트롤러 41개 · 엔드포인트 **201** · 클래스 prefix 26 · 매핑 애너테이션 합계 227
+- 컨트롤러 42개 · 엔드포인트 **203** · 클래스 prefix 27 · 매핑 애너테이션 합계 230
 - 대조: `scripts/check-context-layer.sh` (엔드포인트 행 + 클래스 prefix = 애너테이션 수)
 - 인증: `/api/auth/**` 외 전부 JWT 인증 필요(stateless, `common/config/SecurityConfig`).
 - 패키지 경로는 `src/main/java/com/jungwoo/project/memo/` 기준.
@@ -139,7 +139,7 @@
 - PATCH /api/execution-items/records/{executionRecordId} — 기록의 "어떻게 했나"만 수정
 - POST /api/execution-items/{executionItemId}/complete — 실행 항목 완료
 - POST /api/execution-items/{executionItemId}/reopen — 완료 되돌리기
-- POST /api/execution-items/{executionItemId}/move — 다른 날·시각으로 옮기기
+- POST /api/execution-items/{executionItemId}/move — 다른 날·시각으로 옮기기(새 자리가 일정 관계를 어기면 응답 relationIssues, 막지 않음 — 2026-12-08)
 - PATCH /api/execution-items/{executionItemId}/unschedule — 배치 해제(롤링 배치 되돌리기, 멱등)
 - POST /api/execution-items/{executionItemId}/reduce — 분량 줄이기
 - POST /api/execution-items/{executionItemId}/partial — 부분 수행 기록
@@ -148,7 +148,7 @@
 
 **ExecutionItemController** `execution/` · prefix `/api/execution-items`
 - GET /api/execution-items — 날짜별 실행 항목
-- GET /api/execution-items/range — 기간별 실행 항목
+- GET /api/execution-items/range — 기간별 실행 항목(`withRelations=true`면 항목마다 관계 — 일정 탭)
 - GET /api/execution-items/pending — 기준일 이전 미처리 항목
 - GET /api/execution-items/by-course/{courseId} — 프로젝트별 실행 항목
 - GET /api/execution-items/records — 기간 내 실행 기록
@@ -313,6 +313,12 @@
 - POST /api/learning/recommendations/{recommendationId}/planning-draft — 추천에서 계획 초안(planning agent)
 - POST /api/planning/proposals/{proposalId}/apply — planning agent 제안 적용
 
+
+## relation
+
+**ExecutionItemRelationController** `relation/` · prefix `/api/execution-items`
+- POST /api/execution-items/{executionItemId}/relation-alternatives — 관계 말풍선: 관계를 지키는 다른 자리(서버가 빈 곳을 세고 AI가 고름)
+- POST /api/execution-items/{executionItemId}/relation-acknowledgements — 관계 말풍선: [그대로 두기] 저장
 
 ## routine
 

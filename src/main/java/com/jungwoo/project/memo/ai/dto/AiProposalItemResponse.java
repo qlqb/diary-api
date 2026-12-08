@@ -42,8 +42,8 @@ public class AiProposalItemResponse {
     private LocalDateTime scheduledStartAt;
     private LocalDateTime scheduledEndAt;
     /**
-     * 근거 있는 마감 시각. 확정(PlanConfirmService)이 이 값을 execution_items.deadline_at에
-     * 옮긴다 — 그래서 응답에 실린다. 초안 화면도 "수업 전"을 이 값으로 표시한다.
+     * 근거 있는 마감 시각. (2026-12-08) 관계(relations) 중 가장 이른 "전" 경계를 화면 호환용으로 옮긴 값이다 — 확정은 이 값을
+     * execution_items.deadline_at에 옮기지 않고 관계를 저장한다(예전 초안만 수업·과제 출처일 때 그냥 시각 관계로 옮긴다).
      */
     private LocalDateTime deadlineAt;
     /**
@@ -53,8 +53,13 @@ public class AiProposalItemResponse {
      */
     private LocalDate deadlineDate;
 
-    /** 마감의 출처(CLASS / ASSIGNMENT / AI_PROPOSED / USER). 확인된 사실과 AI 제안을 화면이 구분한다. */
+    /** 마감의 출처(CLASS / ASSIGNMENT / AI_PROPOSED / USER, 2026-12-08부터 SCHEDULE / TIME). 확인된 사실과 AI 제안을 화면이 구분한다. */
     private String deadlineSource;
+    /**
+     * (2026-12-08) 이 항목과 다른 일정의 앞뒤 관계(설계 23번). 서버가 저장한 제안 payload에서만 온다. 확정(PlanConfirmService)이
+     * 이 값으로 schedule_relations를 쓰고, 초안 화면은 "자료구조 시험(12/8 화 14:00) 전"으로 보여 준다. null이면 예전 초안이다.
+     */
+    private java.util.List<com.jungwoo.project.memo.relation.PlanRelation> relations;
     /**
      * 계획 경로가 채우는 학습 정보. 다른 제안 경로에서는 전부 null이다.
      *

@@ -45,6 +45,10 @@ public class ChangeBundleService {
     private final ScheduleBasisService basis;
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
 
+    /** (2026-12-08) 옮기기 항목의 새 자리가 관계를 어기는지 본다(설계 23번). 없으면(단위 테스트) 보지 않는다. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.jungwoo.project.memo.relation.ScheduleRelationService scheduleRelationService;
+
     /**
      * 확인을 마친 변경(도구 단계의 턴 작업 공간)을 묶음으로 저장한다. 상담 턴 완료 트랜잭션 안에서 부른다.
      *
@@ -433,7 +437,7 @@ public class ChangeBundleService {
             out.add(new ChangeBundleView.Item(item.getItemId(), item.getSeq(), item.getOpType(), item.getTargetKey(),
                     item.getSummary(), depends(item), item.getOrigin(), Boolean.TRUE.equals(item.getSelected()),
                     item.getStatus(), item.getCheckCode(), item.getCheckMessage(), blocked, readMap(item.getResultJson()),
-                    moveOf(item)));
+                    withRelationWarning(bundle.getUserId(), moveOf(item))));
         }
         return new ChangeBundleView(bundle.getBundleId(), bundle.getConversationId(), bundle.getSourceMessageId(),
                 bundle.getStatus(), bundle.getRevision(), out, readMap(bundle.getApplyResultJson()));
@@ -446,6 +450,42 @@ public class ChangeBundleService {
         } catch (RuntimeException e) {
             log.warn("변경 항목의 옮기기 모양을 읽지 못함: itemId={}, {}", item.getItemId(), e.getClass().getSimpleName());
             return null;
+        }
+    }
+
+    /**
+     * (2026-12-08) 새 자리가 관계를 어기면 경고 한 줄을 붙인다. 시각이 없는 자리는 그날 안에서 가장 너그럽게 본다(옮기기 응답과 같은
+     * 규칙). 관계를 못 읽어도 카드는 그대로 보여야 하므로 실패는 경고 없이 둔다.
+     */
+    private ChangeBundleView.Move withRelationWarning(Long userId, ChangeBundleView.Move move) {
+        if (move == null || scheduleRelationService == null || move.executionItemId() == null || move.to() == null
+                || move.to().date() == null) {
+            return move;
+        }
+        try {
+            LocalDate date = LocalDate.parse(move.to().date());
+            java.time.LocalDateTime start;
+            java.time.LocalDateTime end;
+            if (move.to().startTime() != null && move.to().endTime() != null) {
+                java.time.LocalTime s = java.time.LocalTime.parse(move.to().startTime());
+                java.time.LocalTime e = java.time.LocalTime.parse(move.to().endTime());
+                start = date.atTime(s);
+                end = e.isAfter(s) ? date.atTime(e) : date.plusDays(1).atTime(e);
+            } else {
+                int minutes = move.to().minutes() == null ? 0 : Math.max(0, move.to().minutes());
+                end = date.atStartOfDay().plusMinutes(minutes);
+                start = date.plusDays(1).atStartOfDay().minusMinutes(minutes);
+            }
+            List<com.jungwoo.project.memo.relation.RelationIssue> issues = scheduleRelationService.issuesFor(
+                    userId, move.executionItemId(), start, end, java.time.LocalDateTime.now());
+            if (issues.isEmpty()) {
+                return move;
+            }
+            return move.withRelationWarning(issues.stream()
+                    .map(com.jungwoo.project.memo.relation.RelationIssue::message).collect(Collectors.joining(" · ")));
+        } catch (RuntimeException e) {
+            log.warn("변경 항목의 관계를 확인하지 못함: executionItemId={}, {}", move.executionItemId(), e.getClass().getSimpleName());
+            return move;
         }
     }
 

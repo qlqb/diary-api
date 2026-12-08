@@ -53,13 +53,15 @@ public class ExecutionItemController {
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
-            @RequestParam(defaultValue = "false") boolean includeUnscheduled
+            @RequestParam(defaultValue = "false") boolean includeUnscheduled,
+            // (2026-12-08, 설계 23번 3단계) 일정 탭만 켠다 — 항목마다 관계(relations)와 지금 자리의 어긋남을 싣는다.
+            @RequestParam(defaultValue = "false") boolean withRelations
     ) {
-        log.info("GET /api/execution-items/range - userId={}, startDate={}, endDate={}, includeUnscheduled={}",
-                principal.getUserId(), startDate, endDate, includeUnscheduled);
+        log.info("GET /api/execution-items/range - userId={}, startDate={}, endDate={}, includeUnscheduled={}, withRelations={}",
+                principal.getUserId(), startDate, endDate, includeUnscheduled, withRelations);
 
         return ResponseEntity.ok(executionItemService.getByDateRange(
-                principal.getUserId(), startDate, endDate, includeUnscheduled));
+                principal.getUserId(), startDate, endDate, includeUnscheduled, withRelations));
     }
 
     @GetMapping("/pending")

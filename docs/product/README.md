@@ -30,6 +30,7 @@
 | 20 | 설계 | [20-learning-events.md](20-learning-events.md) | 이벤트 기반 학습 진도 — 원천·이벤트·계산 뷰 | 1단계 구현, 2단계 이후 미착수 |
 | 21 | 설계 | [21-plan-intent-preservation.md](21-plan-intent-preservation.md) | 사용자 의도 보존 — 합의 근거·요청 범위·말한 시간·서버 판정 | 구현됨 |
 | 22 | 설계 | [22-memory-lifespan.md](22-memory-lifespan.md) | 기억의 수명 — 기간 한정 기억·교체와 거두기·변경 이력과 되돌리기·백그라운드 정리 | 구현됨(2026-12-07) |
+| 23 | 설계 | [23-schedule-relations.md](23-schedule-relations.md) | 일정 관계 — "이 항목은 이 일정 전까지/뒤에"를 저장·확인, 근거 없는 마감 걷기, 옮길 때 안내, 관계 말풍선(AI가 다른 자리 고르기·그대로 두기) | 1·2·3단계 구현(2026-12-08, 미커밋) |
 | 99 | 이력 | [99-changelog.md](99-changelog.md) | 확정 변경 이력 | 현행 |
 
 참고 명세(번호 없음):
@@ -65,6 +66,7 @@
 - 학습 기억은 `18-study-memory.md`, 상담 사진은 `19-consult-photo.md`, 학습 이벤트·수업 확인은 `20-learning-events.md`를 수정한다.
 - 상담 합의의 근거·승인, 요청 범위 추출·판정, 말한 시간 규칙이 바뀌면 `21-plan-intent-preservation.md`를 수정한다.
 - 기억이 얼마나 오래 유효한지(기간 한정·교체·거두기), 기억 변경 이력·되돌리기, 백그라운드 기억 정리가 바뀌면 `22-memory-lifespan.md`를 수정한다.
+- 항목과 다른 일정의 앞뒤 관계(계획 AI가 거는 법·서버가 받는 규칙·자동 배치 경계·옮길 때 안내·말풍선)가 바뀌면 `23-schedule-relations.md`를 수정한다.
 - API 엔드포인트를 바꾸면 `api-spec.md`에 뜻을 적고 `openapi.yaml`을 다시 받는다(api-spec 머리말).
 - 기능 작업의 계획·검증 기록은 `docs/handoff/`에 남기고, 확정된 계약은 product 문서로 옮긴다.
 - 아이디어가 확정되면 해당 문서와 `99-changelog.md`에 반영한다.

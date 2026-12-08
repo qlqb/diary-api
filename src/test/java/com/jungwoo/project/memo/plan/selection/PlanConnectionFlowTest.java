@@ -257,7 +257,7 @@ class PlanConnectionFlowTest {
     }
 
     @Test
-    void T29_기존_계획_항목의_결정은_조정이_되고_다음_수업_참조는_측정된_마감으로_바뀐다() {
+    void T29_기존_계획_항목의_결정은_조정이_되고_다음_수업_참조는_그_회차의_앞_관계가_된다() {
         when(f.executionItemMapper.findByUserIdAndPlanningRange(eq(USER), any(), any())).thenReturn(List.of(
                 ExecutionItem.builder().executionItemId(70L).userId(USER).courseId(1L).planVersionId(500L).title("연결 리스트")
                         .status(ExecutionStatus.PLANNED).placementType(PlacementType.DATE_ONLY)
@@ -276,13 +276,20 @@ class PlanConnectionFlowTest {
         Generated generated = f.generate(null);
 
         String plan = f.planPrompt();
-        assertThat(plan).contains("다음 수업: 9/16 수 14:00~15:15 자료구조 수업 — 수업 전에 끝내야 하는 항목은 이 줄을 deadlineRefId로 가리킨다 [s")
+        assertThat(plan).contains("다음 수업: 9/16 수 14:00~15:15 자료구조 수업 — 수업 전에 끝내야 하는 항목은 이 줄을 relations(BEFORE)로 가리킨다 [s")
                 .contains("[이 기간에 이미 있는 일정]")
                 .contains("- #70 연결 리스트 · 2026-09-15 · 60분 · 상태 PLANNED [s")
                 .contains("- 치과 · 2026-09-16T10:00 (고정)");
         assertThat(generated.items()).hasSize(1);
         assertThat(generated.items().get(0).deadlineAt()).isEqualTo(LocalDateTime.of(2026, 9, 16, 14, 0));
         assertThat(generated.items().get(0).deadlineSource()).isEqualTo("CLASS");
+        // (2026-12-08) 예전 deadlineRefId도 그 수업 회차(반복 일정 9번의 9/16)에 건 앞 관계로 남는다 — 확정이 관계 행을 쓴다.
+        assertThat(generated.items().get(0).relations()).singleElement().satisfies(r -> {
+            assertThat(r.kind()).isEqualTo(com.jungwoo.project.memo.relation.RelationKind.BEFORE);
+            assertThat(r.routineId()).isEqualTo(9L);
+            assertThat(r.sourceDate()).isEqualTo(LocalDate.of(2026, 9, 16));
+            assertThat(r.targetEndAt()).isEqualTo(LocalDateTime.of(2026, 9, 16, 15, 15));
+        });
         assertThat(generated.items().get(0).topicId()).isEqualTo(1L);
         assertThat(generated.adjustments()).hasSize(1);
         assertThat(generated.adjustments().get(0).executionItemId()).isEqualTo(70L);

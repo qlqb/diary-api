@@ -101,8 +101,10 @@ public record PlanDraftAiResult(
      *
      * @param doneCriteria     확인 가능한 완료 기준(없으면 description의 "완료:" 뒤를 서버가 나눈다)
      * @param actionType       READ / PRACTICE / RECALL / LAB
-     * @param deadlineRefId    마감 근거 줄의 인용 번호([다음 수업]·[판단에 필요한 사실]의 과제). 서버가 그 사실의 시각을 붙인다
-     * @param targetCompleteAt AI가 제안하는 완료 목표 시각("YYYY-MM-DDTHH:mm"). 사용자가 고칠 수 있는 제안이다
+     * @param deadlineRefId    (호환) 마감 근거 줄의 인용 번호. 2026-12-08부터 프롬프트는 relations로 안내하고, 서버는 이 값이 오면
+     *                         앞(BEFORE) 관계 하나로 바꾼다
+     * @param targetCompleteAt (2026-12-08 버림) AI의 완료 목표 시각. 예전에는 근거 줄이 없으면 이 값이 "AI 제안 목표" 마감이 됐다 —
+     *                         근거 없는 마감이라 이제 읽지 않는다(설계 23번 §1-3)
      * @param reflects         이전 실행 결과에서 무엇을 반영했는지(없으면 null)
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -146,8 +148,21 @@ public record PlanDraftAiResult(
              */
             String startTime,
             /** 그 날·그 시각을 고른 이유 한 줄. 저장만 하고 화면에는 기본으로 보이지 않는다. */
-            String timeReason
+            String timeReason,
+            /**
+             * (2026-12-08) 이 항목과 다른 일정의 앞뒤 관계(설계 23번). 모델이 입력의 일정 줄(등록된 일정·다음 수업·과제)을 가리키거나,
+             * 일정이 아닌 그냥 시각이면 그 시각과 근거 줄을 적는다. 서버는 이번 회차에 실제로 준 줄만 받고 나머지는 버린다.
+             */
+            List<RawRelation> relations
     ) {
+        public PlanDraftAiItem(String title, String description, String doneCriteria, String actionType,
+                               Integer expectedMinutes, String priority, Long courseId, String scheduledDate,
+                               String reason, List<String> refIds, String deadlineRefId, String targetCompleteAt,
+                               String reflects, String origin, String goal, String startTime, String timeReason) {
+            this(title, description, doneCriteria, actionType, expectedMinutes, priority, courseId, scheduledDate,
+                    reason, refIds, deadlineRefId, targetCompleteAt, reflects, origin, goal, startTime, timeReason, null);
+        }
+
         public PlanDraftAiItem(String title, String description, String doneCriteria, String actionType,
                                Integer expectedMinutes, String priority, Long courseId, String scheduledDate,
                                String reason, List<String> refIds, String deadlineRefId, String targetCompleteAt,
@@ -176,8 +191,21 @@ public record PlanDraftAiResult(
         public PlanDraftAiItem(String title, String description, Integer expectedMinutes, String priority,
                                Long courseId, String scheduledDate, String reason, List<String> refIds) {
             this(title, description, null, null, expectedMinutes, priority, courseId, scheduledDate, reason, refIds,
-                    null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null);
         }
+    }
+
+    /**
+     * (2026-12-08) 모델이 낸 관계 하나(설계 23번).
+     *
+     * @param kind       BEFORE(그 일정 시작 전에 끝낸다) / AFTER(그 일정이 끝난 뒤 시작한다)
+     * @param refId      가리킨 입력 줄의 인용 번호(등록된 일정·다음 수업·과제 줄). 그냥 시각이면 null
+     * @param at         일정 줄이 아닌 그냥 시각("YYYY-MM-DDTHH:mm"). refId가 있으면 무시한다
+     * @param basisRefId at의 근거가 된 입력 줄(사용자 말·기억). 근거 줄이 없는 시각은 서버가 버린다
+     * @param label      관계 이름(예: "자료구조 시험"). 화면에 그대로 보인다
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record RawRelation(String kind, String refId, String at, String basisRefId, String label) {
     }
 
     /**

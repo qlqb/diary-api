@@ -493,7 +493,9 @@ public class AiProposalService {
                     deadlineAt == null && deadlineDate == null ? null : item.deadlineSource(),
                     // 계획 AI의 시각 제안은 UNSCHEDULED 후보에만 의미가 있다(고정·날짜만 항목은 이미 자리가 있다).
                     placementType == PlacementType.UNSCHEDULED ? item.suggestedStartAt() : null,
-                    placementType == PlacementType.UNSCHEDULED ? item.timeReason() : null));
+                    placementType == PlacementType.UNSCHEDULED ? item.timeReason() : null,
+                    // 관계는 계획 경로만 채운다(대상 키는 서버가 만든 회차 입력 줄에서 온 것). 상담 제안은 null.
+                    item.relations()));
         }
         return result;
     }
@@ -765,7 +767,7 @@ public class AiProposalService {
             AiProposalItemStatus newStatus = modified
                     ? AiProposalItemStatus.MODIFIED_APPLIED
                     : AiProposalItemStatus.APPLIED;
-            // 편집본에도 마감을 옮긴다. earliestStartDate/deadlineDate는 예전부터 여기서
+            // 편집본에도 마감과 관계(2026-12-08)를 옮긴다 — 제목만 고쳤는데 "시험 전" 관계가 사라지면 안 된다. earliestStartDate/deadlineDate는 예전부터 여기서
             // 비워졌는데, 그 둘은 제안 단계에서만 쓰이는 힌트라 편집 이후 쓰일 곳이 없다.
             // deadlineAt은 다르다 — 확정이 이 값을 읽어 execution_items에 남기므로, 여기서
             // 비우면 "제목만 고쳤는데 마감이 사라지는" 조용한 손실이 된다.
@@ -774,7 +776,8 @@ public class AiProposalService {
                             scheduledDate, placementType, scheduledStartAt, scheduledEndAt, null, null,
                             original.courseId(), original.deadlineAt(), original.topicId(),
                             original.actionType(), original.doneCriteria(),
-                            original.doneCriteriaSource(), original.sourceLocator()))
+                            original.doneCriteriaSource(), original.sourceLocator(), original.deadlineSource(),
+                            null, null, original.relations()))
                     : null;
 
             aiProposalItemMapper.updateAfterApply(
@@ -796,6 +799,7 @@ public class AiProposalService {
                     .deadlineAt(original.deadlineAt())
                     .deadlineDate(original.deadlineDate())
                     .deadlineSource(original.deadlineSource())
+                    .relations(original.relations())
                     .topicId(original.topicId())
                     .actionType(original.actionType())
                     .doneCriteria(original.doneCriteria())
@@ -959,6 +963,7 @@ public class AiProposalService {
                 .deadlineAt(payload.deadlineAt())
                 .deadlineDate(payload.deadlineDate())
                 .deadlineSource(payload.deadlineSource())
+                .relations(payload.relations())
                 .topicId(payload.topicId())
                 .actionType(payload.actionType())
                 .doneCriteria(payload.doneCriteria())
@@ -1021,6 +1026,7 @@ public class AiProposalService {
                 .deadlineAt(effective.deadlineAt())
                 .deadlineDate(effective.deadlineDate())
                 .deadlineSource(effective.deadlineSource())
+                .relations(effective.relations())
                 .topicId(effective.topicId())
                 .actionType(effective.actionType())
                 .doneCriteria(effective.doneCriteria())

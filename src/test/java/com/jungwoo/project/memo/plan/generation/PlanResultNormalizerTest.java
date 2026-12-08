@@ -13,6 +13,10 @@ import com.jungwoo.project.memo.plan.provenance.PlanProvenance;
 import com.jungwoo.project.memo.plan.provenance.ProvenanceCollector;
 import com.jungwoo.project.memo.plan.provenance.ProvenanceRepresentation;
 import com.jungwoo.project.memo.plan.provenance.ProvenanceSourceType;
+import com.jungwoo.project.memo.relation.PlanRelation;
+import com.jungwoo.project.memo.relation.RelationBasis;
+import com.jungwoo.project.memo.relation.RelationKind;
+import com.jungwoo.project.memo.relation.RelationTargetType;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
@@ -23,8 +27,9 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 모델 출력을 서버가 아는 사실과 대조한다. 마감은 수업·과제 사실을 가리킬 때만 그 시각을 얻고, 제안 완료 목표는 제안으로
- * 표시된다. 학습 항목 연결은 인용에서 온다. 기존 항목 결정은 이 기간의 계획 항목만 조정한다.
+ * 모델 출력을 서버가 아는 사실과 대조한다. 관계(설계 23번, 2026-12-08)는 이번 회차에 준 일정·수업·과제 줄을 가리키거나 근거 줄이
+ * 있는 시각일 때만 받는다 — AI의 완료 목표(targetCompleteAt)는 더 마감이 되지 않는다. 학습 항목 연결은 인용에서 온다. 기존 항목
+ * 결정은 이 기간의 계획 항목만 조정한다.
  */
 class PlanResultNormalizerTest {
 
@@ -36,7 +41,7 @@ class PlanResultNormalizerTest {
     private final ProvenanceCollector collector = new ProvenanceCollector("gen-1", NOW, "Asia/Seoul", START, END, "AI", "m");
 
     @Test
-    void 마감_참조는_수업_과제_사실에서_시각을_얻고_모르는_참조는_버린다() {
+    void 예전_마감_참조는_앞_관계가_되고_AI_완료_목표와_모르는_참조는_버린다() {
         String classRef = collector.mark(ProvenanceSourceType.NEXT_CLASS, 3L, null, null, ProvenanceRepresentation.SELECTED_FIELDS,
                 Map.of(), "다음 수업").refId();
         String topicRef = collector.mark(ProvenanceSourceType.TOPIC, 44L, null, null, ProvenanceRepresentation.SELECTED_FIELDS,
@@ -44,8 +49,10 @@ class PlanResultNormalizerTest {
         String assignmentRef = collector.mark(ProvenanceSourceType.ASSIGNMENT, 9L, null, null,
                 ProvenanceRepresentation.SELECTED_FIELDS, Map.of(), "과제").refId();
         Map<String, PlanResultNormalizer.DeadlineFact> facts = Map.of(
-                classRef, new PlanResultNormalizer.DeadlineFact("CLASS", LocalDateTime.of(2026, 9, 16, 14, 0), null),
-                assignmentRef, new PlanResultNormalizer.DeadlineFact("ASSIGNMENT", null, LocalDate.of(2026, 9, 18)));
+                classRef, new PlanResultNormalizer.DeadlineFact("CLASS", LocalDateTime.of(2026, 9, 16, 14, 0), null,
+                        RelationTargetType.ROUTINE, 3L, LocalDate.of(2026, 9, 16), LocalDateTime.of(2026, 9, 16, 17, 0), "자료구조"),
+                assignmentRef, new PlanResultNormalizer.DeadlineFact("ASSIGNMENT", null, LocalDate.of(2026, 9, 18),
+                        RelationTargetType.ASSIGNMENT, 9L, null, null, "과제 2"));
         PlanDraftAiResult ai = new PlanDraftAiResult("t", null, null, null, null, List.of(
                 item("수업 전 재귀", List.of(topicRef), classRef, null),
                 item("과제 준비", List.of(topicRef), assignmentRef, null),
@@ -56,20 +63,125 @@ class PlanResultNormalizerTest {
         PlanResultNormalizer.Normalized out = PlanResultNormalizer.normalize(ai, START, END, NOW, COURSES, collector.build(),
                 facts, Map.of(), List.of(), List.of());
 
+        // 수업 줄: 그 회차(반복 일정 3번의 9/16)에 건 앞 관계. 호환 마감은 수업 시작이다.
+        assertThat(out.items().get(0).relations()).singleElement().satisfies(r -> {
+            assertThat(r.kind()).isEqualTo(RelationKind.BEFORE);
+            assertThat(r.targetType()).isEqualTo(RelationTargetType.ROUTINE);
+            assertThat(r.routineId()).isEqualTo(3L);
+            assertThat(r.sourceDate()).isEqualTo(LocalDate.of(2026, 9, 16));
+            assertThat(r.targetStartAt()).isEqualTo(LocalDateTime.of(2026, 9, 16, 14, 0));
+            assertThat(r.targetEndAt()).isEqualTo(LocalDateTime.of(2026, 9, 16, 17, 0));
+            assertThat(r.basis()).isEqualTo(RelationBasis.PLAN_AI);
+        });
         assertThat(out.items().get(0).deadlineAt()).isEqualTo(LocalDateTime.of(2026, 9, 16, 14, 0));
         assertThat(out.items().get(0).deadlineSource()).isEqualTo("CLASS");
         assertThat(out.items().get(0).topicId()).isEqualTo(44L);
         assertThat(out.items().get(0).courseId()).isEqualTo(1L);
-        assertThat(out.items().get(1).deadlineDate()).isEqualTo(LocalDate.of(2026, 9, 18));
-        assertThat(out.items().get(1).deadlineAt()).isNull();
+        // 날짜만 있는 과제: 그다음 날 0시 전. 계획 끝날로 채우던 deadlineDate는 배치 구간 힌트일 뿐이다.
+        assertThat(out.items().get(1).relations()).singleElement().satisfies(r -> {
+            assertThat(r.targetType()).isEqualTo(RelationTargetType.ASSIGNMENT);
+            assertThat(r.assignmentId()).isEqualTo(9L);
+            assertThat(r.targetStartAt()).isEqualTo(LocalDateTime.of(2026, 9, 19, 0, 0));
+        });
+        assertThat(out.items().get(1).deadlineAt()).isEqualTo(LocalDateTime.of(2026, 9, 19, 0, 0));
         assertThat(out.items().get(1).deadlineSource()).isEqualTo("ASSIGNMENT");
-        assertThat(out.items().get(2).deadlineAt()).isEqualTo(LocalDateTime.of(2026, 9, 17, 21, 0));
-        assertThat(out.items().get(2).deadlineSource()).isEqualTo("AI_PROPOSED");
-        assertThat(out.evidence().get(2).aiEstimates()).anyMatch(s -> s.contains("완료 목표 시각을 제안함"));
+        // AI의 완료 목표는 근거가 아니다 — 마감도 관계도 만들지 않는다.
+        assertThat(out.items().get(2).relations()).isEmpty();
+        assertThat(out.items().get(2).deadlineAt()).isNull();
+        assertThat(out.items().get(2).deadlineSource()).isNull();
+        assertThat(out.evidence().get(2).aiEstimates()).noneMatch(e -> e.contains("완료 목표"));
         assertThat(out.items().get(3).deadlineAt()).isNull();
         assertThat(out.items().get(3).deadlineSource()).isNull();
+        assertThat(out.items().get(4).relations()).isEmpty();
         assertThat(out.items().get(4).deadlineAt()).isNull();
         assertThat(out.evidence().get(4).unknownRefCount()).isEqualTo(1);
+    }
+
+    @Test
+    void 등록된_일정_줄을_가리키면_그_일정에_앞뒤_관계를_걸고_AI가_붙인_이름을_쓴다() {
+        // 12/7 실험의 사례: 사용자가 "시간표 그대로 시험"이라고 해서 AI가 수업 칸(=시험)을 가리켰는데 예전 서버는 버렸다.
+        String examRef = collector.mark(ProvenanceSourceType.ROUTINE_OCCURRENCE, 3L, null, null,
+                ProvenanceRepresentation.SELECTED_FIELDS, Map.of(), "9/17 수 14:00~17:00 자료구조").refId();
+        String meetupRef = collector.mark(ProvenanceSourceType.COMMITMENT, 5L, null, null,
+                ProvenanceRepresentation.SELECTED_FIELDS, Map.of(), "9/18 목 19:00~21:00 스터디").refId();
+        Map<String, PlanResultNormalizer.DeadlineFact> facts = Map.of(
+                examRef, new PlanResultNormalizer.DeadlineFact("SCHEDULE", LocalDateTime.of(2026, 9, 17, 14, 0), null,
+                        RelationTargetType.ROUTINE, 3L, LocalDate.of(2026, 9, 17), LocalDateTime.of(2026, 9, 17, 17, 0), "자료구조"),
+                meetupRef, new PlanResultNormalizer.DeadlineFact("SCHEDULE", LocalDateTime.of(2026, 9, 18, 19, 0), null,
+                        RelationTargetType.COMMITMENT, 5L, null, LocalDateTime.of(2026, 9, 18, 21, 0), "스터디"));
+        PlanDraftAiResult ai = new PlanDraftAiResult("t", null, null, null, null, List.of(
+                withRelations("시험 대비 총정리", new PlanDraftAiResult.RawRelation("BEFORE", examRef, null, null, "자료구조 시험")),
+                withRelations("스터디 뒤 정리", new PlanDraftAiResult.RawRelation("AFTER", meetupRef, null, null, null))), null, null);
+
+        PlanResultNormalizer.Normalized out = PlanResultNormalizer.normalize(ai, START, END, NOW, COURSES, collector.build(),
+                facts, Map.of(), List.of(), List.of());
+
+        PlanRelation exam = out.items().get(0).relations().get(0);
+        assertThat(exam.label()).isEqualTo("자료구조 시험");
+        assertThat(exam.targetTitle()).isEqualTo("자료구조");
+        assertThat(exam.targetKey()).isEqualTo("ROUTINE:3:2026-09-17");
+        assertThat(out.items().get(0).deadlineAt()).isEqualTo(LocalDateTime.of(2026, 9, 17, 14, 0));
+        assertThat(out.items().get(0).deadlineSource()).isEqualTo("SCHEDULE");
+        assertThat(out.evidence().get(0).aiEstimates()).anyMatch(e -> e.contains("자료구조 시험(9/17 목 14:00) 전에 끝내야 한다고 봄"));
+
+        PlanRelation after = out.items().get(1).relations().get(0);
+        assertThat(after.kind()).isEqualTo(RelationKind.AFTER);
+        assertThat(after.commitmentId()).isEqualTo(5L);
+        assertThat(after.displayName()).as("이름이 없으면 일정의 원래 제목").isEqualTo("스터디");
+        // 뒤 관계만 있으면 마감은 없다.
+        assertThat(out.items().get(1).deadlineAt()).isNull();
+        assertThat(out.items().get(1).deadlineSource()).isNull();
+    }
+
+    @Test
+    void 일정이_아닌_시각은_그_시각을_말한_입력_줄이_있을_때만_관계가_된다() {
+        String saidRef = collector.mark(ProvenanceSourceType.USER_CONTEXT, 70L, null, null,
+                ProvenanceRepresentation.SELECTED_FIELDS, Map.of(), "금요일 18시에 발표 리허설").refId();
+        PlanDraftAiResult ai = new PlanDraftAiResult("t", null, null, null, null, List.of(
+                withRelations("리허설 전 슬라이드", new PlanDraftAiResult.RawRelation("BEFORE", null, "2026-09-18T18:00", saidRef, "발표 리허설")),
+                withRelations("근거 없는 시각", new PlanDraftAiResult.RawRelation("BEFORE", null, "2026-09-18T18:00", null, "목표")),
+                withRelations("모르는 근거", new PlanDraftAiResult.RawRelation("BEFORE", null, "2026-09-18T18:00", "s77", null))), null, null);
+
+        PlanResultNormalizer.Normalized out = PlanResultNormalizer.normalize(ai, START, END, NOW, COURSES, collector.build(),
+                Map.of(), Map.of(), List.of(), List.of());
+
+        assertThat(out.items().get(0).relations()).singleElement().satisfies(r -> {
+            assertThat(r.targetType()).isEqualTo(RelationTargetType.TIME);
+            assertThat(r.targetStartAt()).isEqualTo(LocalDateTime.of(2026, 9, 18, 18, 0));
+            assertThat(r.label()).isEqualTo("발표 리허설");
+        });
+        assertThat(out.items().get(0).deadlineSource()).isEqualTo("TIME");
+        assertThat(out.items().get(1).relations()).as("네가 정한 완료 목표를 마감으로 만들지 않는다").isEmpty();
+        assertThat(out.evidence().get(1).unknownRefCount()).isZero();
+        assertThat(out.items().get(2).relations()).isEmpty();
+        assertThat(out.evidence().get(2).unknownRefCount()).isEqualTo(1);
+    }
+
+    @Test
+    void 이미_시작한_대상의_앞_관계는_버리고_같은_대상은_한_번만_항목당_넷까지() {
+        Map<String, PlanResultNormalizer.DeadlineFact> facts = new java.util.LinkedHashMap<>();
+        List<PlanDraftAiResult.RawRelation> raws = new java.util.ArrayList<>();
+        String pastRef = collector.mark(ProvenanceSourceType.COMMITMENT, 1L, null, null,
+                ProvenanceRepresentation.SELECTED_FIELDS, Map.of(), "지난 약속").refId();
+        facts.put(pastRef, new PlanResultNormalizer.DeadlineFact("SCHEDULE", NOW.minusHours(1), null,
+                RelationTargetType.COMMITMENT, 1L, null, NOW, "지난 약속"));
+        raws.add(new PlanDraftAiResult.RawRelation("BEFORE", pastRef, null, null, null));
+        for (long id = 2; id <= 7; id++) {
+            String ref = collector.mark(ProvenanceSourceType.COMMITMENT, id, null, null,
+                    ProvenanceRepresentation.SELECTED_FIELDS, Map.of(), "약속 " + id).refId();
+            facts.put(ref, new PlanResultNormalizer.DeadlineFact("SCHEDULE", NOW.plusDays(id), null,
+                    RelationTargetType.COMMITMENT, id, null, NOW.plusDays(id).plusHours(1), "약속 " + id));
+            raws.add(new PlanDraftAiResult.RawRelation("BEFORE", ref, null, null, null));
+            raws.add(new PlanDraftAiResult.RawRelation("BEFORE", ref, null, null, "같은 대상 두 번"));
+        }
+        PlanDraftAiResult ai = new PlanDraftAiResult("t", null, null, null, null, List.of(
+                withRelations("관계 많은 항목", raws.toArray(PlanDraftAiResult.RawRelation[]::new))), null, null);
+
+        PlanResultNormalizer.Normalized out = PlanResultNormalizer.normalize(ai, START, END, NOW, COURSES, collector.build(),
+                facts, Map.of(), List.of(), List.of());
+
+        assertThat(out.items().get(0).relations()).extracting(PlanRelation::commitmentId).containsExactly(2L, 3L, 4L, 5L);
+        assertThat(out.items().get(0).deadlineAt()).isEqualTo(NOW.plusDays(2));
     }
 
     @Test
@@ -252,5 +364,10 @@ class PlanResultNormalizerTest {
     private static PlanDraftAiResult.PlanDraftAiItem item(String title, List<String> refs, String deadlineRef, String target) {
         return new PlanDraftAiResult.PlanDraftAiItem(title, "한다 · 완료: 끝", null, null, 30, "SHOULD", 1L, null, "이유", refs,
                 deadlineRef, target, null);
+    }
+
+    private static PlanDraftAiResult.PlanDraftAiItem withRelations(String title, PlanDraftAiResult.RawRelation... relations) {
+        return new PlanDraftAiResult.PlanDraftAiItem(title, "한다 · 완료: 끝", null, null, 30, "SHOULD", 1L, null, "이유",
+                List.of(), null, null, null, null, null, null, null, List.of(relations));
     }
 }

@@ -84,8 +84,28 @@ public record ProposalItem(
          */
         LocalDateTime suggestedStartAt,
         /** 그 시각을 고른 이유 한 줄(모델 문장). 저장만 하고 화면에는 기본으로 보이지 않는다. */
-        String timeReason
+        String timeReason,
+
+        /**
+         * (2026-12-08) 이 항목과 다른 일정의 앞뒤 관계(설계 23번). 계획 경로만 채운다 — 상담 제안은 null.
+         * 대상 키는 서버가 만든 이번 회차 입력 줄에서만 온다(클라이언트가 보낸 값을 받지 않는다).
+         */
+        java.util.List<com.jungwoo.project.memo.relation.PlanRelation> relations
 ) {
+
+    public ProposalItem(
+            String title, String description, Integer expectedMinutes, String priority,
+            PlacementType placementType, LocalTime startTime, LocalTime endTime,
+            LocalDate earliestStartDate, LocalDate deadlineDate,
+            LocalDateTime fixedStartAt, LocalDateTime fixedEndAt, Long courseId, LocalDateTime deadlineAt,
+            Long topicId, ActionType actionType, String doneCriteria, DoneCriteriaSource doneCriteriaSource,
+            String sourceLocator, String deadlineSource, LocalDateTime suggestedStartAt, String timeReason
+    ) {
+        this(title, description, expectedMinutes, priority, placementType, startTime, endTime,
+                earliestStartDate, deadlineDate, fixedStartAt, fixedEndAt, courseId, deadlineAt, topicId,
+                actionType, doneCriteria, doneCriteriaSource, sourceLocator, deadlineSource, suggestedStartAt,
+                timeReason, null);
+    }
 
     /** 계획 AI의 시각 제안 없이 만드는 경로(기간 계획 외 전부). */
     public ProposalItem(

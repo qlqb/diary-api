@@ -185,11 +185,11 @@ public final class PlanPromptBlocks {
         return score;
     }
 
-    /** [다음 수업] 한 줄. 마감 참조(deadlineRefId)의 근거가 된다. */
+    /** [다음 수업] 한 줄. 관계(relations)의 대상이 된다(2026-12-08 전에는 마감 참조 deadlineRefId). */
     public static ProvenanceCollector.Marked markNextClass(RoutineOccurrence next, Long courseId, ProvenanceCollector collector) {
         String text = "다음 수업: " + span(next.startAt(), next.endAt())
                 + (next.title() == null ? "" : " " + next.title())
-                + " — 수업 전에 끝내야 하는 항목은 이 줄을 deadlineRefId로 가리킨다";
+                + " — 수업 전에 끝내야 하는 항목은 이 줄을 relations(BEFORE)로 가리킨다";
         return collector.mark(ProvenanceSourceType.NEXT_CLASS, next.routineId(), null, null,
                 ProvenanceRepresentation.SELECTED_FIELDS,
                 ProvenanceCollector.value("courseId", courseId, "startAt", next.startAt(), "endAt", next.endAt(),

@@ -33,6 +33,7 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -66,6 +67,10 @@ public class PlanPlacementService {
     private final ExecutionItemMapper executionItemMapper;
     private final ExecutionItemService executionItemService;
     private final Clock clock;
+
+    /** (2026-12-08) 항목의 관계 경계(설계 23번). 없으면 예전 마감(deadline_at)만 본다. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.jungwoo.project.memo.relation.ScheduleRelationService scheduleRelationService;
 
     @Value("${scheduling.availability.slot-granularity-minutes:15}")
     private int slotGranularityMinutes = 15;
@@ -128,6 +133,15 @@ public class PlanPlacementService {
             }
         }
 
+        /*
+         * (2026-12-08) 관계 경계. 앞(BEFORE) 관계 대상 시작이 마감, 뒤(AFTER) 관계 대상 끝이 시작 하한이다. 대상은 지금 다시 읽는다 —
+         * 수업이 옮겨졌으면 새 시각을, 취소됐으면 경계에서 뺀다. 관계가 없는 항목만 예전 마감(deadline_at)을 본다.
+         */
+        Map<Long, List<com.jungwoo.project.memo.relation.ResolvedRelation>> relationsByItem = scheduleRelationService == null
+                ? Map.of()
+                : scheduleRelationService.resolveForItems(userId,
+                        targets.stream().map(ExecutionItem::getExecutionItemId).toList());
+
         List<SchedulingTask> tasks = new ArrayList<>();
         for (ExecutionItem item : targets) {
             int duration = item.getExpectedMinutes() != null ? item.getExpectedMinutes() : 30;
@@ -140,16 +154,33 @@ public class PlanPlacementService {
              * "수업 전에 끝낸다"는 계획의 전제가 조용히 깨지고, 사용자는 그 사실을 배치
              * 결과에서 알아차릴 방법이 없다.
              */
-            LocalDateTime deadline = item.getDeadlineAt();
+            List<com.jungwoo.project.memo.relation.ResolvedRelation> relations = relationsByItem.get(item.getExecutionItemId());
+            com.jungwoo.project.memo.relation.ScheduleRelationService.Bounds bounds = relations == null
+                    ? com.jungwoo.project.memo.relation.ScheduleRelationService.Bounds.NONE
+                    : com.jungwoo.project.memo.relation.ScheduleRelationService.bounds(relations);
+            LocalDateTime deadline = relations != null ? bounds.latestEnd() : item.getDeadlineAt();
+            LocalDateTime earliest = bounds.earliestStart() != null && bounds.earliestStart().isAfter(now)
+                    ? bounds.earliestStart() : now;
             LocalDate fixedDay = item.getPlacementType() == PlacementType.DATE_ONLY ? item.getScheduledDate() : null;
             List<TimeSlotOption> candidates = buildCandidates(
                     fixedDay == null ? windows : windowsOn(windows, fixedDay),
-                    duration, now, placementEnd, deadline);
+                    duration, earliest, placementEnd, deadline);
             if (candidates.isEmpty()) {
                 String reason;
+                // 경계를 만든 관계의 이름 — 앞 관계, 그리고 시작 하한을 실제로 정한 뒤 관계(지금보다 늦을 때).
+                List<String> names = new ArrayList<>();
+                if (bounds.latestEndBy() != null) {
+                    names.add(com.jungwoo.project.memo.relation.RelationText.line(bounds.latestEndBy()));
+                }
+                if (bounds.earliestStartBy() != null && earliest.equals(bounds.earliestStart())) {
+                    names.add(com.jungwoo.project.memo.relation.RelationText.line(bounds.earliestStartBy()));
+                }
+                String relationName = names.isEmpty() ? null : String.join(" · ", names);
                 if (fixedDay != null) {
                     reason = fixedDay.getMonthValue() + "/" + fixedDay.getDayOfMonth() + "에 남는 시간이 없어요"
-                            + (deadline != null ? " (마감 전)" : "");
+                            + (relationName != null ? " (" + relationName + ")" : deadline != null ? " (마감 전)" : "");
+                } else if (relationName != null) {
+                    reason = relationName + "에 넣을 시간이 없어요";
                 } else if (deadline != null) {
                     reason = "마감 전에 넣을 시간이 없어요";
                 } else {

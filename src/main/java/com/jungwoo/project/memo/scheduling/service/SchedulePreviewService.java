@@ -12,6 +12,12 @@ import com.jungwoo.project.memo.common.exception.ErrorCode;
 import com.jungwoo.project.memo.common.exception.NotFoundException;
 import com.jungwoo.project.memo.execution.domain.ExecutionPriority;
 import com.jungwoo.project.memo.execution.domain.PlacementType;
+import com.jungwoo.project.memo.plan.generation.PlanResultNormalizer;
+import com.jungwoo.project.memo.relation.PlanRelation;
+import com.jungwoo.project.memo.relation.RelationState;
+import com.jungwoo.project.memo.relation.RelationText;
+import com.jungwoo.project.memo.relation.ResolvedRelation;
+import com.jungwoo.project.memo.relation.ScheduleRelationService;
 import com.jungwoo.project.memo.scheduling.SchedulePreviewMapper;
 import com.jungwoo.project.memo.scheduling.domain.AiProposalSchedulePreview;
 import com.jungwoo.project.memo.scheduling.domain.AvailabilityConfidence;
@@ -66,6 +72,10 @@ public class SchedulePreviewService {
     private final SchedulingSolverService solverService;
     private final Clock clock;
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
+
+    /** (2026-12-08) 관계 대상을 지금 다시 읽는다. 없으면(단위 테스트) 저장 당시 시각으로 경계를 잡는다. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ScheduleRelationService scheduleRelationService;
 
     /** 초안이 기대는 변경(가정 상태). 변경 묶음 기능이 없으면 null — 그때는 원본이다. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -200,10 +210,33 @@ public class SchedulePreviewService {
                 continue;
             }
 
+            /*
+             * (2026-12-08) 관계 경계(설계 23번). 새 초안은 관계(relations)가 마감을 대신한다 — 앞(BEFORE) 관계 대상 시작이 "이때까지 끝",
+             * 뒤(AFTER) 관계 대상 끝이 "이때부터 시작"이다. 대상은 지금 다시 읽는다(초안을 만든 뒤 수업이 옮겨졌을 수 있다).
+             * 사용자가 마감 날짜를 직접 고쳤으면 그 날짜가 AI의 앞 관계를 대신한다(뒤 관계는 그대로).
+             */
+            boolean userDeadline = override != null && override.getDeadlineDate() != null;
+            ScheduleRelationService.Bounds bounds = relationBounds(userId, payload.relations());
+            LocalDateTime relationDeadline = userDeadline ? null : bounds.latestEnd();
+            LocalDateTime relationEarliest = bounds.earliestStart();
+
             LocalDateTime earliestFloor = earliestStartDate != null
                     ? earliestStartDate.atStartOfDay() : horizonStart.atStartOfDay();
             LocalDateTime effectiveEarliest = now.isAfter(earliestFloor) ? now : earliestFloor;
+            if (relationEarliest != null && relationEarliest.isAfter(effectiveEarliest)) {
+                effectiveEarliest = relationEarliest;
+            }
+            // 날짜 힌트(계획 끝날로 채운 값)는 배치 구간을 자르는 데만 쓴다. 마감은 관계·사용자 날짜·예전 초안의 근거 있는 마감뿐이다.
             LocalDateTime effectiveDeadline = deadlineDate != null ? deadlineDate.plusDays(1).atStartOfDay() : null;
+            if (relationDeadline != null && (effectiveDeadline == null || relationDeadline.isBefore(effectiveDeadline))) {
+                effectiveDeadline = relationDeadline;
+            }
+            // 예전 초안(relations 필드 없음)의 근거 있는 마감 시각(수업·과제)도 경계로 쓴다 — 확정이 같은 값을 앞 관계로 옮기므로
+            // 미리보기가 "12/8 14:00 수업 전"을 날짜(12/9 0시)로만 보고 16:00에 놓으면 확정 뒤 관계와 어긋난다(Codex 리뷰 2026-12-08).
+            LocalDateTime legacy = !userDeadline && payload.relations() == null ? legacyDeadline(payload, deadlineDate) : null;
+            if (legacy != null && (effectiveDeadline == null || legacy.isBefore(effectiveDeadline))) {
+                effectiveDeadline = legacy;
+            }
 
             /*
              * 계획 AI가 정한 시각. 검사를 통과하면 그 시각을 그대로 쓰고 배치기에 넘기지 않는다 — "무엇을 언제"의
@@ -214,13 +247,16 @@ public class SchedulePreviewService {
             if (payload.suggestedStartAt() != null) {
                 LocalDateTime suggestedStart = payload.suggestedStartAt();
                 LocalDateTime suggestedEnd = duration == null ? suggestedStart : suggestedStart.plusMinutes(duration);
-                // 확정된 마감(마감 시각, 사용자가 고친 마감 날짜, 수업·과제 마감 날짜)만 지킨다 — 계획 끝날로 채운 마감 날짜는 보지 않는다.
-                LocalDateTime hardDeadline = payload.deadlineAt() != null ? payload.deadlineAt()
-                        : deadlineDate != null && ((override != null && override.getDeadlineDate() != null)
-                        || payload.deadlineSource() != null) ? deadlineDate.plusDays(1).atStartOfDay() : null;
+                // 확정된 마감만 지킨다 — 사용자가 고친 마감 날짜, 예전 초안의 근거 있는 마감(수업·과제). 계획 끝날로 채운 날짜와
+                // AI의 완료 목표(AI_PROPOSED)는 마감이 아니다(2026-12-08 §1-3). 새 초안의 관계는 아래에서 따로 본다(이유에 이름을 쓴다).
+                LocalDateTime hardDeadline = userDeadline ? deadlineDate.plusDays(1).atStartOfDay()
+                        : payload.relations() != null ? null : legacyDeadline(payload, deadlineDate);
                 String rejected = suggestedSlotProblem(suggestedStart, suggestedEnd, now, horizonStart, busyWindows,
                         hardDeadline);
-                if (rejected == null) {
+                String relationReason = rejected != null ? null
+                        : relationProblem(suggestedStart, suggestedEnd, relationDeadline, bounds.latestEndBy(),
+                        relationEarliest, bounds.earliestStartBy());
+                if (rejected == null && relationReason == null) {
                     placed.add(PlacedItemDto.builder()
                             .proposalItemId(item.getProposalItemId())
                             .title(title)
@@ -234,9 +270,11 @@ public class SchedulePreviewService {
                     continue;
                 }
                 log.info("배치 미리보기: AI가 정한 시각을 쓰지 못해 못 넣은 항목으로 둔다. proposalItemId={}, 시각={}, 이유={}",
-                        item.getProposalItemId(), suggestedStart, rejected);
+                        item.getProposalItemId(), suggestedStart, rejected != null ? rejected : relationReason);
                 unplaced.add(UnplacedItemDto.builder().proposalItemId(item.getProposalItemId()).title(title)
-                        .reason(suggestedUnplacedReason(suggestedStart, rejected)).expectedMinutes(duration).build());
+                        .reason(rejected != null ? suggestedUnplacedReason(suggestedStart, rejected)
+                                : relationUnplacedReason(suggestedStart, relationReason))
+                        .expectedMinutes(duration).build());
                 continue;
             }
 
@@ -244,8 +282,17 @@ public class SchedulePreviewService {
                     availability.windows(), duration, effectiveEarliest, candidateEnd, effectiveDeadline);
 
             if (candidates.isEmpty()) {
+                // 경계를 만든 관계의 이름을 이유에 쓴다 — 앞 관계, 그리고 시작 하한을 실제로 정한 뒤 관계(지금보다 늦을 때).
+                List<String> names = new ArrayList<>();
+                if (bounds.latestEndBy() != null && relationDeadline != null) {
+                    names.add(RelationText.line(bounds.latestEndBy()));
+                }
+                if (bounds.earliestStartBy() != null && relationEarliest != null && relationEarliest.equals(effectiveEarliest)) {
+                    names.add(RelationText.line(bounds.earliestStartBy()));
+                }
                 unplaced.add(UnplacedItemDto.builder().proposalItemId(item.getProposalItemId()).title(title)
-                        .reason("배치 가능한 시간이 부족함").expectedMinutes(duration).build());
+                        .reason(names.isEmpty() ? "배치 가능한 시간이 부족함" : String.join(" · ", names) + "에 넣을 시간이 부족함")
+                        .expectedMinutes(duration).build());
                 continue;
             }
 
@@ -544,8 +591,11 @@ public class SchedulePreviewService {
     /** 계획 AI가 정한 시각을 그대로 쓸 때, 모델이 이유를 적지 않았으면 붙이는 말. */
     static final String SUGGESTED_REASON = "AI가 정한 시각이에요";
 
-    /** 지금부터 이만큼 뒤부터 시작해야 한다 — 18:23에 18:30 할 일을 내밀면 시작할 준비가 안 된다(2026-11-28). */
-    static final int SUGGESTED_LEAD_MINUTES = 30;
+    /*
+     * (2026-12-08) "지금부터 30분 뒤부터"(SUGGESTED_LEAD_MINUTES, 2026-11-28) 검사를 걷었다. 서버는 AI가 시각을 정한 몇 분 뒤에
+     * 지금을 다시 재므로, 19:50의 지금을 보고 AI가 20:20에 잡은 오늘 밤 첫 항목이 20:00의 미리보기에서 "지금과 너무 가깝다"로
+     * 빠졌다(12/7 실험). 준비 시간을 얼마나 둘지는 AI가 정한다(프롬프트의 30분 권고). 서버는 이미 지난 시각만 거른다.
+     */
 
     /** AI가 시각을 정한 초안의 미리보기 범위 상한 — 계획 확정 상한(PlanConfirmService.MAX_PLAN_DAYS)과 같다. */
     static final int MAX_SUGGESTED_HORIZON_DAYS = 31;
@@ -553,7 +603,7 @@ public class SchedulePreviewService {
     /**
      * 계획 AI가 정한 시각의 문제. 쓸 수 있으면 null, 아니면 짧은 이유.
      *
-     * <p>지키는 것은 겹침과 무결성뿐이다: 길이가 있음(시작 &lt; 끝), 지금보다 충분히 뒤, 이미 놓인 일정·항목과 겹치지 않음,
+     * <p>지키는 것은 겹침과 무결성뿐이다: 길이가 있음(시작 &lt; 끝), 이미 지난 시각이 아님, 이미 놓인 일정·항목과 겹치지 않음,
      * 확정된 마감 전, 31일 안(모델이 엉뚱한 해를 적는 것을 막는 상한). 언제가 좋은지와 빈 시간 창은 보지 않는다 — 모델의 몫이다.
      * (2026-11-29) 예전에는 "빈 시간 밖"(사용자가 말했거나 확인된 빈 시간 창 밖)과 "미리보기 범위 밖"(계획 끝날 뒤)도 걸렸다.
      */
@@ -562,8 +612,8 @@ public class SchedulePreviewService {
         if (!start.isBefore(end)) {
             return "시간 길이가 없음";
         }
-        if (start.isBefore(now.plusMinutes(SUGGESTED_LEAD_MINUTES))) {
-            return "지금과 너무 가깝거나 지남";
+        if (start.isBefore(now)) {
+            return "이미 지난 시각";
         }
         if (start.toLocalDate().isAfter(horizonStart.plusDays(MAX_SUGGESTED_HORIZON_DAYS - 1L))) {
             return MAX_SUGGESTED_HORIZON_DAYS + "일 범위 밖";
@@ -575,6 +625,61 @@ public class SchedulePreviewService {
             return "마감 뒤";
         }
         return null;
+    }
+
+    /**
+     * (2026-12-08) 관계 경계(설계 23번). 서비스가 있으면 대상을 지금 다시 읽고(옮겨진 수업은 새 시각, 취소된 회차는 경계에서 빠짐),
+     * 없으면(단위 테스트) 저장 당시 시각으로 잡는다. 관계가 없으면 경계도 없다.
+     */
+    private ScheduleRelationService.Bounds relationBounds(Long userId, List<PlanRelation> relations) {
+        if (relations == null || relations.isEmpty()) {
+            return ScheduleRelationService.Bounds.NONE;
+        }
+        List<ResolvedRelation> resolved = scheduleRelationService != null
+                ? scheduleRelationService.resolve(userId, relations)
+                : relations.stream().filter(r -> r != null && r.wellFormed())
+                        .map(r -> new ResolvedRelation(null, r, RelationState.RESOLVED, r.targetStartAt(), r.targetEndAt()))
+                        .toList();
+        return ScheduleRelationService.bounds(resolved);
+    }
+
+    /**
+     * 예전 초안(relations 필드가 없다)의 근거 있는 마감 — 수업·과제·사용자 출처만. AI의 완료 목표(AI_PROPOSED)와 계획 끝날로 채운
+     * 날짜(출처 없음)는 마감이 아니다.
+     */
+    static LocalDateTime legacyDeadline(ProposalItemPayload payload, LocalDate deadlineDate) {
+        String source = payload.deadlineSource();
+        if (source == null || PlanResultNormalizer.DEADLINE_AI_PROPOSED.equals(source)) {
+            return null;
+        }
+        if (payload.deadlineAt() != null) {
+            return payload.deadlineAt();
+        }
+        return deadlineDate != null ? deadlineDate.plusDays(1).atStartOfDay() : null;
+    }
+
+    /**
+     * AI가 정한 자리가 관계를 어기는가. 어기면 짧은 까닭(이름 포함), 아니면 null.
+     *
+     * @param latestEnd     앞 관계 경계(이때까지 끝), latestEndBy 그 관계
+     * @param earliestStart 뒤 관계 경계(이때부터 시작), earliestStartBy 그 관계
+     */
+    static String relationProblem(LocalDateTime start, LocalDateTime end, LocalDateTime latestEnd, ResolvedRelation latestEndBy,
+                                  LocalDateTime earliestStart, ResolvedRelation earliestStartBy) {
+        if (latestEnd != null && end.isAfter(latestEnd)) {
+            return (latestEndBy == null ? RelationText.when(latestEnd) : RelationText.line(latestEndBy).replaceAll(" 전$", ""))
+                    + "보다 늦게 끝나서";
+        }
+        if (earliestStart != null && start.isBefore(earliestStart)) {
+            return (earliestStartBy == null ? RelationText.when(earliestStart)
+                    : RelationText.line(earliestStartBy).replaceAll(" 뒤$", "")) + "이 끝나기 전에 시작해서";
+        }
+        return null;
+    }
+
+    static String relationUnplacedReason(LocalDateTime start, String problem) {
+        return String.format("AI가 정한 시각(%d/%d %02d:%02d)에 두면 %s 넣지 않았어요", start.getMonthValue(),
+                start.getDayOfMonth(), start.getHour(), start.getMinute(), problem);
     }
 
     /** 못 넣은 항목에 보여 줄 이유 — AI가 정한 시각과 걸린 까닭. */

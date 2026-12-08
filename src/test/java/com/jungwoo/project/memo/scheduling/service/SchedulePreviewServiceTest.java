@@ -205,9 +205,11 @@ class SchedulePreviewServiceTest {
 
     /*
      * (2026-11-29) 예전에는 "미리보기 범위 밖"·"빈 시간 밖"도 검사했다. 이제 길이·지금·31일 상한·겹침·확정된 마감만 본다.
+     * (2026-12-08, 설계 23번 1-1) "지금+30분 안"도 버렸는데, AI가 본 지금과 서버가 다시 잰 지금이 몇 분 달라 오늘 밤 첫 항목이
+     * 빠졌다(12/7 19:50 → 20:20). 이제 이미 지난 시각만 거른다. 30분 여유는 AI 쪽 권고로 남는다.
      */
     @Test
-    void AI_시각_검사는_길이_지금_31일_겹침_마감만_본다() {
+    void AI_시각_검사는_길이_지난_시각_31일_겹침_마감만_본다() {
         var now = java.time.LocalDateTime.of(2026, 8, 10, 18, 23);
         List<BusyWindow> busy = List.of(new BusyWindow(java.time.LocalDateTime.of(2026, 8, 10, 21, 0),
                 java.time.LocalDateTime.of(2026, 8, 10, 22, 0), "약속"));
@@ -216,7 +218,9 @@ class SchedulePreviewServiceTest {
                 now, TODAY, busy, null);
 
         assertThat(check.apply(19, 0)).isNull();
-        assertThat(check.apply(18, 30)).isEqualTo("지금과 너무 가깝거나 지남");
+        assertThat(check.apply(18, 30)).as("지금+30분 안이어도 지나지 않았으면 받는다").isNull();
+        assertThat(check.apply(18, 23)).as("지금과 같은 시각은 받는다").isNull();
+        assertThat(check.apply(18, 0)).isEqualTo("이미 지난 시각");
         assertThat(check.apply(20, 30)).isEqualTo("다른 일정과 겹침");
         assertThat(check.apply(23, 30)).isNull(); // 자정을 넘겨도(빈 시간 창 밖) 막지 않는다
         assertThat(SchedulePreviewService.suggestedSlotProblem(java.time.LocalDateTime.of(2026, 8, 12, 19, 0),
@@ -228,6 +232,116 @@ class SchedulePreviewServiceTest {
                 java.time.LocalDateTime.of(2026, 8, 10, 19, 30))).isEqualTo("마감 뒤");
         assertThat(SchedulePreviewService.suggestedSlotProblem(java.time.LocalDateTime.of(2026, 8, 10, 19, 0),
                 java.time.LocalDateTime.of(2026, 8, 10, 19, 0), now, TODAY, busy, null)).isEqualTo("시간 길이가 없음");
+    }
+
+    /** 관계를 가진 후보(2026-12-08, 설계 23번). 대상은 반복 일정 3번의 그 회차, 스냅숏 시각은 시작~끝. */
+    private AiProposalItem relatedItem(long id, String title, int minutes, String suggestedStartAt, String kind,
+                                       String targetStart, String targetEnd, String label) {
+        String json = """
+                {"title":"%s","description":null,"expectedMinutes":%d,"priority":"SHOULD",
+                "targetDate":"2026-08-10","placementType":"UNSCHEDULED",
+                "scheduledStartAt":null,"scheduledEndAt":null,
+                "earliestStartDate":"2026-08-10","deadlineDate":"2026-08-16",
+                "suggestedStartAt":"%s","timeReason":"이유",
+                "relations":[{"kind":"%s","targetType":"ROUTINE","routineId":3,"sourceDate":"%s",
+                "targetStartAt":"%s","targetEndAt":"%s","targetTitle":"자료구조","label":"%s","basis":"PLAN_AI"}]}
+                """.formatted(title, minutes, suggestedStartAt, kind, targetStart.substring(0, 10), targetStart, targetEnd,
+                label);
+        return AiProposalItem.builder()
+                .proposalItemId(id).proposalId(PROPOSAL_ID).userId(USER_ID)
+                .itemType(AiProposalItemType.EXECUTION_ITEM)
+                .originalPayload(json)
+                .status(AiProposalItemStatus.PROPOSED)
+                .build();
+    }
+
+    /*
+     * (2026-12-08, 설계 23번) AI가 건 관계를 어기는 시각은 옮기지 않고 못 넣은 항목으로 두고, 이유에 관계 이름을 쓴다 —
+     * "시험 전에 보려던 것"이 시험 뒤에 조용히 들어가지 않게.
+     */
+    @Test
+    void AI가_정한_시각이_관계를_어기면_관계_이름을_붙여_못_넣은_항목으로_둔다() {
+        when(aiProposalMapper.findByIdAndUserIdForUpdate(PROPOSAL_ID, USER_ID)).thenReturn(proposal());
+        when(aiProposalItemMapper.findByProposalIdAndUserId(PROPOSAL_ID, USER_ID)).thenReturn(List.of(
+                relatedItem(1L, "시험 뒤에 놓인 총정리", 60, "2026-08-12T20:00:00", "BEFORE",
+                        "2026-08-12T14:00:00", "2026-08-12T17:00:00", "자료구조 시험"),
+                relatedItem(2L, "시험 전 개념", 60, "2026-08-11T20:00:00", "BEFORE",
+                        "2026-08-12T14:00:00", "2026-08-12T17:00:00", "자료구조 시험"),
+                relatedItem(3L, "수업 중에 놓인 복습", 60, "2026-08-12T15:00:00", "AFTER",
+                        "2026-08-12T14:00:00", "2026-08-12T17:00:00", "자료구조 수업")));
+        when(executionItemMapper.findTimeFixedByUserIdAndDateRange(any(), any(), any())).thenReturn(List.of());
+
+        SchedulePreviewResponse response = service.computePreview(USER_ID, PROPOSAL_ID,
+                SchedulePreviewRequest.builder().horizonStart(TODAY).horizonEnd(TODAY.plusDays(6)).build());
+
+        assertThat(response.getPlacedItems()).extracting(com.jungwoo.project.memo.scheduling.dto.PlacedItemDto::getProposalItemId)
+                .containsExactly(2L);
+        var reasons = new java.util.HashMap<Long, String>();
+        response.getUnplacedItems().forEach(u -> reasons.put(u.getProposalItemId(), u.getReason()));
+        assertThat(reasons).containsOnlyKeys(1L, 3L);
+        assertThat(reasons.get(1L)).isEqualTo("AI가 정한 시각(8/12 20:00)에 두면 자료구조 시험(8/12 수 14:00)보다 늦게 끝나서 넣지 않았어요");
+        assertThat(reasons.get(3L)).isEqualTo("AI가 정한 시각(8/12 15:00)에 두면 자료구조 수업(8/12 수 14:00~17:00)이 끝나기 전에 시작해서 넣지 않았어요");
+    }
+
+    /** 시각을 정하지 않은 후보의 payload(배치기가 자리를 찾는다). */
+    private AiProposalItem unsuggestedItem(long id, String title, int minutes, String extraJson) {
+        String json = """
+                {"title":"%s","description":null,"expectedMinutes":%d,"priority":"SHOULD",
+                "targetDate":"2026-08-12","placementType":"UNSCHEDULED",
+                "scheduledStartAt":null,"scheduledEndAt":null,%s}
+                """.formatted(title, minutes, extraJson);
+        return AiProposalItem.builder()
+                .proposalItemId(id).proposalId(PROPOSAL_ID).userId(USER_ID)
+                .itemType(AiProposalItemType.EXECUTION_ITEM)
+                .originalPayload(json)
+                .status(AiProposalItemStatus.PROPOSED)
+                .build();
+    }
+
+    /* (2026-12-08, Codex 리뷰) 뒤 관계 때문에 자리가 없을 때도 이유에 그 관계 이름을 쓴다 — 예전에는 앞 관계만 봐서 "부족함"만 남았다. */
+    @Test
+    void 뒤_관계_때문에_자리가_없으면_그_관계_이름을_이유로_쓴다() {
+        when(aiProposalMapper.findByIdAndUserIdForUpdate(PROPOSAL_ID, USER_ID)).thenReturn(proposal());
+        when(aiProposalItemMapper.findByProposalIdAndUserId(PROPOSAL_ID, USER_ID)).thenReturn(List.of(
+                unsuggestedItem(1L, "기간 뒤 수업의 복습", 60, """
+                        "earliestStartDate":"2026-08-10","deadlineDate":"2026-08-16",
+                        "relations":[{"kind":"AFTER","targetType":"ROUTINE","routineId":3,"sourceDate":"2026-08-17",
+                        "targetStartAt":"2026-08-17T14:00:00","targetEndAt":"2026-08-17T17:00:00","targetTitle":"자료구조",
+                        "label":"자료구조 수업","basis":"PLAN_AI"}]""")));
+        when(executionItemMapper.findTimeFixedByUserIdAndDateRange(any(), any(), any())).thenReturn(List.of());
+
+        SchedulePreviewResponse response = service.computePreview(USER_ID, PROPOSAL_ID,
+                SchedulePreviewRequest.builder().horizonStart(TODAY).horizonEnd(TODAY.plusDays(6)).build());
+
+        assertThat(response.getPlacedItems()).isEmpty();
+        assertThat(response.getUnplacedItems()).singleElement().satisfies(u -> assertThat(u.getReason())
+                .isEqualTo("자료구조 수업(8/17 월 14:00~17:00) 뒤에 넣을 시간이 부족함"));
+    }
+
+    /*
+     * (2026-12-08, Codex 리뷰) 예전 초안(relations 없음)의 "다음 수업(8/12 14:00) 전" 마감은 확정 때 앞 관계로 옮겨진다. 미리보기가
+     * 날짜(8/13 0시)로만 보고 14:00 뒤에 놓으면 확정 뒤 관계와 어긋나므로, 배치기 경로도 그 시각을 마감으로 쓴다.
+     */
+    @Test
+    void 예전_초안의_수업_전_마감은_배치기_경로에서도_그_시각까지다() {
+        when(aiProposalMapper.findByIdAndUserIdForUpdate(PROPOSAL_ID, USER_ID)).thenReturn(proposal());
+        // 8/12 00:00~13:30을 막는다. 14:00 전에는 30분만 남아 60분 항목은 들어갈 수 없다 — 14:00 뒤에는 자리가 넉넉하다.
+        when(commitmentService.findOverlapping(any(), any(), any()))
+                .thenReturn(List.of(Commitment.builder()
+                        .commitmentId(72L).userId(USER_ID).title("오전 내내")
+                        .startAt(TODAY.plusDays(2).atTime(0, 0)).endAt(TODAY.plusDays(2).atTime(13, 30))
+                        .build()));
+        when(aiProposalItemMapper.findByProposalIdAndUserId(PROPOSAL_ID, USER_ID)).thenReturn(List.of(
+                unsuggestedItem(1L, "수업 전 예습", 60, """
+                        "earliestStartDate":"2026-08-12","deadlineDate":"2026-08-12",
+                        "deadlineAt":"2026-08-12T14:00:00","deadlineSource":"CLASS\"""")));
+        when(executionItemMapper.findTimeFixedByUserIdAndDateRange(any(), any(), any())).thenReturn(List.of());
+
+        SchedulePreviewResponse response = service.computePreview(USER_ID, PROPOSAL_ID,
+                SchedulePreviewRequest.builder().horizonStart(TODAY.plusDays(2)).horizonEnd(TODAY.plusDays(4)).build());
+
+        assertThat(response.getPlacedItems()).as("수업(14:00) 뒤에 놓지 않는다").isEmpty();
+        assertThat(response.getUnplacedItems()).extracting(UnplacedItemDto::getProposalItemId).containsExactly(1L);
     }
 
     @Test

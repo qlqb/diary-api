@@ -63,6 +63,10 @@ public class ExecutionItemService {
     private final com.jungwoo.project.memo.learning.events.ExecutionEventRecorder learningEvents;
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
+    /** (2026-12-08) 옮긴 뒤 관계 확인·남은 분량에 관계 복사(설계 23번). 없으면(단위 테스트) 둘 다 건너뛴다. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.jungwoo.project.memo.relation.ScheduleRelationService scheduleRelationService;
+
     // ===== 조회 =====
 
     @Transactional(readOnly = true)
@@ -92,15 +96,46 @@ public class ExecutionItemService {
     @Transactional(readOnly = true)
     public List<ExecutionItemResponse> getByDateRange(
             Long userId, LocalDate startDate, LocalDate endDate, boolean includeUnscheduled) {
+        return getByDateRange(userId, startDate, endDate, includeUnscheduled, false);
+    }
+
+    /**
+     * (2026-12-08, 설계 23번 3단계) withRelations=true면 항목마다 관계(relations)를 싣는다 — 일정 탭이 상세의 관계 줄과 블록의
+     * 표시("시험 뒤")를 그린다. 새로 고침해도 표시가 남게 서버가 지금 자리로 다시 확인한다. 관계를 못 읽어도 일정은 그대로 준다.
+     */
+    @Transactional(readOnly = true)
+    public List<ExecutionItemResponse> getByDateRange(
+            Long userId, LocalDate startDate, LocalDate endDate, boolean includeUnscheduled, boolean withRelations) {
         if (endDate.isBefore(startDate)) {
             throw new BadRequestException(ErrorCode.INVALID_INPUT_VALUE);
         }
         List<ExecutionItem> items = includeUnscheduled
                 ? executionItemMapper.findByUserIdAndPlanningRange(userId, startDate, endDate)
                 : executionItemMapper.findByUserIdAndDateRange(userId, startDate, endDate);
-        return items.stream()
+        List<ExecutionItemResponse> responses = items.stream()
                 .map(ExecutionItemResponse::from)
                 .toList();
+        if (withRelations) {
+            attachRelations(userId, items, responses);
+        }
+        return responses;
+    }
+
+    /** 응답마다 관계를 싣는다(관계가 없으면 빈 목록). 못 읽으면 싣지 않고 넘어간다 — 관계 때문에 일정이 안 보이면 안 된다. */
+    private void attachRelations(Long userId, List<ExecutionItem> items, List<ExecutionItemResponse> responses) {
+        if (scheduleRelationService == null || responses.isEmpty()) {
+            return;
+        }
+        Map<Long, List<com.jungwoo.project.memo.relation.ItemRelationView>> views;
+        try {
+            views = scheduleRelationService.viewsForItems(userId, items, LocalDateTime.now());
+        } catch (RuntimeException e) {
+            log.warn("항목 관계를 읽지 못해 싣지 않음: userId={}, {}", userId, e.getClass().getSimpleName());
+            return;
+        }
+        for (ExecutionItemResponse response : responses) {
+            response.setRelations(views.getOrDefault(response.getExecutionItemId(), List.of()));
+        }
     }
 
     /** 기록 화면: 실제로 일어난 결과를 기간으로 조회한다. */
@@ -521,7 +556,40 @@ public class ExecutionItemService {
         log.info("실행 조각 이동: executionItemId={}, {} {} -> {} {}",
                 executionItemId, fromDate, item.getScheduledStartAt(), toDate, newStart);
 
-        return ExecutionItemResponse.from(executionItemMapper.findByIdAndUserId(executionItemId, userId));
+        ExecutionItem movedItem = executionItemMapper.findByIdAndUserId(executionItemId, userId);
+        ExecutionItemResponse response = ExecutionItemResponse.from(movedItem);
+        response.setRelationIssues(relationIssuesAfterMove(userId, executionItemId, toDate, timed, newStart, newEnd,
+                newExpectedMinutes));
+        // (3단계) 일정 탭이 옮긴 항목을 응답으로 바꿔 넣으므로 관계 줄·표시도 함께 싣는다.
+        attachRelations(userId, List.of(movedItem), List.of(response));
+        return response;
+    }
+
+    /**
+     * (2026-12-08) 사람이 옮긴 자리가 관계를 어기는가(설계 23번). 막지 않는다 — 화면이 "자료구조 시험(12/8 화 14:00) 뒤예요"를
+     * 한 줄로 알려 준다. 시각이 없는 항목은 그날 안에서 가장 너그럽게 본다: 앞 관계는 그날 0시에 시작해도 늦는지, 뒤 관계는 그날 끝에
+     * 마쳐도 이른지.
+     */
+    private List<com.jungwoo.project.memo.relation.RelationIssue> relationIssuesAfterMove(
+            Long userId, Long itemId, LocalDate toDate, boolean timed, LocalDateTime start, LocalDateTime end,
+            Integer minutes) {
+        if (scheduleRelationService == null) {
+            return List.of();
+        }
+        LocalDateTime checkStart = start;
+        LocalDateTime checkEnd = end;
+        if (!timed || start == null || end == null) {
+            int length = minutes == null || minutes <= 0 ? 0 : minutes;
+            checkEnd = toDate.atStartOfDay().plusMinutes(length);
+            checkStart = toDate.plusDays(1).atStartOfDay().minusMinutes(length);
+        }
+        try {
+            return scheduleRelationService.issuesFor(userId, itemId, checkStart, checkEnd, LocalDateTime.now());
+        } catch (RuntimeException e) {
+            // 안내를 못 만들어도 옮기기는 그대로 간다 — 사람이 옮기는 것은 막지 않는다(설계 23번 §정책).
+            log.warn("옮긴 항목의 관계를 확인하지 못함: executionItemId={}, {}", itemId, e.getClass().getSimpleName());
+            return List.of();
+        }
     }
 
     /** MOVED 이벤트의 before/after. 같은 날 시각 이동도 무엇이 달라졌는지 남아야 한다. */
@@ -975,6 +1043,10 @@ public class ExecutionItemService {
                 .isDeleted(false)
                 .build();
         executionItemMapper.insert(remaining);
+        // (2026-12-08) 관계도 잇는다 — 남은 분량도 같은 시험 전에 끝나야 한다(설계 23번).
+        if (scheduleRelationService != null) {
+            scheduleRelationService.copy(userId, source.getExecutionItemId(), remaining.getExecutionItemId());
+        }
 
         insertEvent(remaining.getExecutionItemId(), userId, ExecutionEventType.CREATED,
                 ExecutionEventActorType.USER, "일부 수행 후 남은 분량", null,

@@ -36,7 +36,19 @@ public record ChangeBundleView(Long bundleId, Long conversationId, Long sourceMe
 
     /** 할 일 옮기기의 원래 자리(검토 당시) → 새 자리. 적용한 뒤에도 그대로 남는다(검토 당시 값이라). */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Move(Long executionItemId, String title, Long courseId, Slot from, Slot to) {
+    public record Move(Long executionItemId, String title, Long courseId, Slot from, Slot to, String relationWarning) {
+
+        public Move(Long executionItemId, String title, Long courseId, Slot from, Slot to) {
+            this(executionItemId, title, courseId, from, to, null);
+        }
+
+        /**
+         * (2026-12-08) 새 자리가 이 항목의 관계를 어기면 그 문장("자료구조 시험(12/8 화 14:00) 뒤예요", 설계 23번). 막지 않는다 —
+         * 카드가 경고 한 줄로 보여 준다. 어기지 않으면 null(JSON에서 빠진다).
+         */
+        public Move withRelationWarning(String warning) {
+            return new Move(executionItemId, title, courseId, from, to, warning);
+        }
     }
 
     /**

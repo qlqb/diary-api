@@ -83,7 +83,11 @@ public record ProposalItemPayload(
         DoneCriteriaSource doneCriteriaSource,
         String sourceLocator,
 
-        /** 마감의 출처(CLASS / ASSIGNMENT / AI_PROPOSED / USER). 이 필드가 생기기 전 payload는 null로 읽힌다. */
+        /**
+         * 마감의 출처(CLASS / ASSIGNMENT / AI_PROPOSED / USER, 2026-12-08부터 SCHEDULE / TIME). 이 필드가 생기기 전 payload는 null로
+         * 읽힌다. 2026-12-08부터 deadlineAt은 관계(relations) 중 가장 이른 "전" 경계를 화면 호환용으로 옮겨 둔 값이고, 확정은 이 값을
+         * 마감으로 쓰지 않는다 — 관계를 저장한다. AI_PROPOSED(근거 없는 완료 목표)는 더 만들지 않는다.
+         */
         String deadlineSource,
 
         /**
@@ -92,7 +96,12 @@ public record ProposalItemPayload(
          */
         LocalDateTime suggestedStartAt,
         /** 그 시각을 고른 이유 한 줄. 저장만 한다. */
-        String timeReason
+        String timeReason,
+        /**
+         * (2026-12-08) 이 항목과 다른 일정의 앞뒤 관계(설계 23번). 확정이 이 값으로 schedule_relations를 쓴다.
+         * null이면 이 필드가 생기기 전 payload(예전 초안)이고, 빈 목록이면 관계가 없는 항목이다 — 둘을 구분한다.
+         */
+        java.util.List<com.jungwoo.project.memo.relation.PlanRelation> relations
 ) {
 
     /** 계획 AI의 시각 제안을 함께 담은 새 후보(기간 계획 경로). */
@@ -104,11 +113,26 @@ public record ProposalItemPayload(
             DoneCriteriaSource doneCriteriaSource, String sourceLocator, String deadlineSource,
             LocalDateTime suggestedStartAt, String timeReason
     ) {
+        return create(title, description, expectedMinutes, priority, targetDate, placementType, scheduledStartAt,
+                scheduledEndAt, earliestStartDate, deadlineDate, courseId, deadlineAt, topicId, actionType,
+                doneCriteria, doneCriteriaSource, sourceLocator, deadlineSource, suggestedStartAt, timeReason, null);
+    }
+
+    /** 관계까지 담은 새 후보(2026-12-08, 기간 계획 경로). */
+    public static ProposalItemPayload create(
+            String title, String description, Integer expectedMinutes, String priority, LocalDate targetDate,
+            PlacementType placementType, LocalDateTime scheduledStartAt, LocalDateTime scheduledEndAt,
+            LocalDate earliestStartDate, LocalDate deadlineDate, Long courseId, LocalDateTime deadlineAt,
+            Long topicId, ActionType actionType, String doneCriteria,
+            DoneCriteriaSource doneCriteriaSource, String sourceLocator, String deadlineSource,
+            LocalDateTime suggestedStartAt, String timeReason,
+            java.util.List<com.jungwoo.project.memo.relation.PlanRelation> relations
+    ) {
         return new ProposalItemPayload(title, description, expectedMinutes, priority, targetDate,
                 placementType, scheduledStartAt, scheduledEndAt, earliestStartDate, deadlineDate,
                 ProposalOperation.CREATE, null, null, null, null, null, null, courseId, deadlineAt, topicId,
                 actionType, doneCriteria, doneCriteriaSource, sourceLocator, deadlineSource,
-                suggestedStartAt, timeReason);
+                suggestedStartAt, timeReason, relations);
     }
 
     /** 새 실행 조각을 만드는(기존 흐름 그대로인) 후보. */
@@ -204,7 +228,7 @@ public record ProposalItemPayload(
                 null, scheduledStartAt, scheduledEndAt, null, null,
                 operation, targetExecutionItemId, targetBaseVersion,
                 beforeTitle, beforeExpectedMinutes, beforeScheduledDate, reason, null, null, null,
-                null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null);
     }
 
     /**

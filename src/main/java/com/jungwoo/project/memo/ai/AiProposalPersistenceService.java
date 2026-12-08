@@ -107,6 +107,7 @@ public class AiProposalPersistenceService {
                     .deadlineAt(payload.deadlineAt())
                     .deadlineDate(payload.deadlineDate())
                     .deadlineSource(payload.deadlineSource())
+                    .relations(payload.relations())
                     .topicId(payload.topicId())
                     .actionType(payload.actionType())
                     .doneCriteria(payload.doneCriteria())

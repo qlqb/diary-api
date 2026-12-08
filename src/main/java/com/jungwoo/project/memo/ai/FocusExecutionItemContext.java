@@ -51,6 +51,10 @@ public class FocusExecutionItemContext {
     private final ExecutionItemMapper executionItemMapper;
     private final ExecutionWorkspaceService executionWorkspaceService;
 
+    /** (2026-12-08) 항목에 걸린 관계를 항목 줄에 적는다(설계 23번). 없으면(단위 테스트) 적지 않는다. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.jungwoo.project.memo.relation.ScheduleRelationService scheduleRelationService;
+
     /**
      * @param focusExecutionItemId 화면이 보낸 항목 id. 없으면 빈 문자열
      * @param now                  이 턴의 "지금"(사용자 시간대). 예정 시간이 지난 항목인지 표시하는 데만 쓴다. null이면 표시하지 않는다
@@ -83,7 +87,9 @@ public class FocusExecutionItemContext {
                 log.warn("같이 하는 항목의 완료 기준·시작 자료 조회 실패 — 항목 줄만 싣는다. executionItemId={}, {}",
                         focusExecutionItemId, e.getClass().getSimpleName());
             }
-            return render(item, focus, conversationCourseId == null, now);
+            String relationNote = AiWorkspaceContextBuilder.relationNotes(scheduleRelationService, userId,
+                    List.of(item), now).get(item.getExecutionItemId());
+            return render(item, focus, conversationCourseId == null, now, relationNote);
         } catch (RuntimeException e) {
             log.warn("같이 하는 항목 블록 생략: userId={}, executionItemId={}, {}", userId, focusExecutionItemId,
                     e.getClass().getSimpleName());
@@ -95,6 +101,12 @@ public class FocusExecutionItemContext {
      * @param showProject 프로젝트에 묶이지 않은 대화면 항목 줄에 프로젝트 이름을 붙인다(과목 대화에서는 이미 아는 값이다)
      */
     static String render(ExecutionItem item, StudyFocus focus, boolean showProject, LocalDateTime now) {
+        return render(item, focus, showProject, now, null);
+    }
+
+    /** @param relationNote (2026-12-08) 이 항목에 걸린 관계 한 줄. 없으면 null */
+    static String render(ExecutionItem item, StudyFocus focus, boolean showProject, LocalDateTime now,
+                         String relationNote) {
         StringBuilder sb = new StringBuilder(HEADER)
                 .append(" 사용자가 지금 이 항목을 하면서 묻고 있다. 질문에 \"이 문제\"·\"여기\" 같은 말이 있으면 이 항목의 자료 위치를 먼저 떠올린다. ")
                 .append("항목의 범위·시간을 바꾸자는 말이 없으면 계획 변경을 제안하지 않는다.\n");
@@ -102,7 +114,7 @@ public class FocusExecutionItemContext {
         // 항목 줄은 다른 블록과 같은 모양이다 — 같은 #번호가 [프로젝트]·[오늘 실행 상태]의 목록에도 있다.
         Map<Long, String> projectTitles = showProject && focus != null && focus.courseTitle() != null
                 && item.getCourseId() != null ? Map.of(item.getCourseId(), focus.courseTitle()) : null;
-        sb.append(AiWorkspaceContextBuilder.renderExecutionLine(item, projectTitles, now));
+        sb.append(AiWorkspaceContextBuilder.renderExecutionLine(item, projectTitles, now, relationNote));
 
         // 저장된 설명은 "행동 · 완료: 기준"이다. 할 일과 완료 기준을 나눠 적는다(화면의 표시와 같다).
         String[] split = PlanResultNormalizer.splitDoneCriteria(item.getDescription(), null);

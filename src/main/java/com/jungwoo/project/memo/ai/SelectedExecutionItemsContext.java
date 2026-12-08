@@ -14,6 +14,7 @@ import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * [일정표에서 고른 일정] — 사용자가 일정 탭의 일정표에서 끌어서·눌러서 고른 실행 항목들을 상담 프롬프트에 싣는다.
@@ -36,6 +37,10 @@ public class SelectedExecutionItemsContext {
     static final int MAX_ITEMS = 60;
 
     private final ExecutionItemMapper executionItemMapper;
+
+    /** (2026-12-08) 항목에 걸린 관계를 항목 줄에 적는다(설계 23번). 없으면(단위 테스트) 적지 않는다. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.jungwoo.project.memo.relation.ScheduleRelationService scheduleRelationService;
 
     /**
      * @param ids   화면이 보낸 항목 id들. 없으면 빈 문자열
@@ -70,7 +75,8 @@ public class SelectedExecutionItemsContext {
                 log.debug("고른 일정 블록 생략: 실을 항목이 없다. userId={}, 요청 {}개", userId, ids.size());
                 return "";
             }
-            return render(items, dropped, until, now);
+            return render(items, dropped, until, now,
+                    AiWorkspaceContextBuilder.relationNotes(scheduleRelationService, userId, items, now));
         } catch (RuntimeException e) {
             log.warn("고른 일정 블록 생략: userId={}, {}", userId, e.getClass().getSimpleName());
             return "";
@@ -78,6 +84,12 @@ public class SelectedExecutionItemsContext {
     }
 
     static String render(List<ExecutionItem> items, int dropped, LocalDate until, LocalDateTime now) {
+        return render(items, dropped, until, now, Map.of());
+    }
+
+    /** @param relationNotes (2026-12-08) 항목별 관계 한 줄. 비어 있으면 적지 않는다 */
+    static String render(List<ExecutionItem> items, int dropped, LocalDate until, LocalDateTime now,
+                         Map<Long, String> relationNotes) {
         List<ExecutionItem> sorted = new ArrayList<>(items);
         sorted.sort(Comparator
                 .comparing(ExecutionItem::getScheduledDate, Comparator.nullsLast(Comparator.naturalOrder()))
@@ -94,7 +106,8 @@ public class SelectedExecutionItemsContext {
                     .append(until.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.KOREAN)).append(") 끝까지.\n");
         }
         for (ExecutionItem item : sorted) {
-            sb.append(AiWorkspaceContextBuilder.renderExecutionLine(item, null, now));
+            sb.append(AiWorkspaceContextBuilder.renderExecutionLine(item, null, now,
+                    relationNotes == null ? null : relationNotes.get(item.getExecutionItemId())));
         }
         if (dropped > 0) {
             sb.append("(화면이 보낸 것 중 ").append(dropped).append("개는 지워졌거나 찾을 수 없어 싣지 못했다)\n");

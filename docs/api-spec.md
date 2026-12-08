@@ -1164,3 +1164,118 @@ NONE(화면이 단원을 묻는다). `topics`는 바꾸기 선택지.
   `memory.cleanup.quiet-minutes` 30, `memory.cleanup.failure-backoff-minutes` 30, `memory.cleanup.daily-limit` 30, `memory.cleanup.lease-seconds` 600.
 - `ai.memory.cleanup-model`(기본 gpt-5.6-sol, 비면 대화 모델), `ai.memory.cleanup-max-completion-tokens` 16000,
   `ai.memory.cleanup-timeout-seconds` 300. 사용 기록 기능 `MEMORY_CLEANUP`(상담 한도 미포함).
+
+## Schedule Relations — 일정 관계 (2026-12-08)
+
+설계 `docs/product/23-schedule-relations.md`(1·2·3단계). 마이그레이션 `docs/sql/2026-12-08-schedule-relations.sql`·`docs/sql/2026-12-08-relation-acknowledgements.sql`(3단계),
+일회성 정리 `docs/sql/2026-12-08-clear-baseless-deadlines.sql`. 1·2단계는 응답 필드만, 3단계(관계 말풍선)에서 엔드포인트 둘과 범위 조회 파라미터가 더해졌다.
+
+### 관계 하나(`PlanRelation`)
+
+```json
+{ "kind": "BEFORE", "targetType": "ROUTINE", "routineId": 85, "sourceDate": "2026-12-08",
+  "targetStartAt": "2026-12-08T14:00:00", "targetEndAt": "2026-12-08T17:00:00",
+  "targetTitle": "자료구조", "label": "자료구조 시험", "basis": "PLAN_AI" }
+```
+
+- `kind`: `BEFORE`(대상 시작 전에 끝) | `AFTER`(대상 끝 뒤에 시작). `targetType`: `ROUTINE` | `COMMITMENT` | `ASSIGNMENT` | `ITEM` | `TIME`.
+- 대상 키는 종류별로 하나만 있다 — `routineId`+`sourceDate`(그 회차의 원래 날짜) · `commitmentId` · `assignmentId` · `executionItemId`. `TIME`은 키 없이 시각만.
+- `targetStartAt`·`targetEndAt`·`targetTitle`은 저장 당시 스냅숏이다. 서버는 확인·배치 때 대상을 다시 읽는다. `TIME`·`ASSIGNMENT`는 시작 = 끝.
+- `basis`: `PLAN_AI` | `USER`. 값이 없는 필드는 빠진다.
+
+### 계획 초안 (`PlanDraftResponse.proposal.items[]`)
+
+- `relations[]`가 더해졌다(새 초안. 관계가 없으면 `[]`, 12/8 전 초안은 필드가 없다).
+- `deadlineAt`은 화면 호환용 — 앞 관계 경계 중 가장 이른 것. `deadlineSource`에 `SCHEDULE`·`TIME`이 더해지고, 새 초안에는 `AI_PROPOSED`가 나오지 않는다.
+- 계획 AI 출력: 항목의 `deadlineRefId`·`targetCompleteAt` 대신 `relations[{kind, refId?, at?, basisRefId?, label}]`. `refId`는 일정·다음 수업·과제 줄만,
+  `at`은 그 시각을 말한 입력 줄(`basisRefId`)이 있을 때만 받는다. 앞 관계의 대상이 이미 시작했으면 버리고, 항목당 4개까지(23번 §4).
+- 미리보기 못 넣은 이유에 관계 이름이 들어간다: `"자료구조 시험(12/8 화 14:00) 전에 넣을 시간이 부족함"`,
+  `"AI가 정한 시각(12/8 17:00)에 두면 자료구조 시험(12/8 화 14:00)보다 늦게 끝나서 넣지 않았어요"`. AI가 정한 시각은 이미 지났을 때만 뺀다(예전: 지금+30분 안).
+- 확정(`POST /api/plans/proposals/{id}/confirm`)은 관계를 요청에서 받지 않는다. 서버가 저장한 초안의 관계를 새 항목마다 저장하고, `deadline_at`은 쓰지 않는다.
+
+### 옮기기 응답 (`POST /api/execution-items/{id}/move`)
+
+옮긴 자리가 관계를 어기면 `relationIssues[]`가 실린다(없으면 필드가 빠진다). 옮기기는 막지 않는다.
+
+```json
+"relationIssues": [
+  { "code": "LATE", "kind": "BEFORE", "name": "자료구조 시험", "targetAt": "2026-12-08T14:00:00",
+    "message": "자료구조 시험(12/8 화 14:00) 뒤예요",
+    "relationId": 5, "key": "5@2026-12-08T14:00", "acknowledged": false }
+]
+```
+
+- (3단계) `relationId`·`key`·`acknowledged`: `key`는 "관계 id@경계(분 단위)"로 [그대로 두기]가 보내는 값이다. `acknowledged`는 그 경계로 이미 그대로 두기를 했다는 뜻 — 화면은 흐린 표시만 하고 말풍선을 띄우지 않는다.
+- (3단계) 옮기기 응답에는 항목의 `relations[]`(아래 「항목의 관계」)도 실린다.
+
+| code | 뜻 | message 예 |
+|---|---|---|
+| `LATE` | 앞 관계인데 대상 시작보다 늦게 끝남 | "자료구조 시험(12/8 화 14:00) 뒤예요" · 이름이 없으면 "정한 시각(12/11 금 18:00)보다 늦게 끝나요" |
+| `EARLY` | 뒤 관계인데 대상이 끝나기 전에 시작 | "영어회화 수업(12/10 목 13:00~15:00)이 끝나기 전이에요" |
+| `MISSING` | 대상이 없어짐(삭제·휴강 등) | "연결된 일정(자료구조 시험)이 없어졌어요" |
+
+- 이미 지난 앞 관계 대상은 싣지 않는다. 없어진 대상은 저장 당시 경계가 아직 오지 않았을 때만.
+- 날짜만 옮기면(시각 없음) 그날 안에서 가장 너그럽게 본다 — 앞 관계는 그날 0시에 시작해도 늦는지, 뒤 관계는 그날 끝에 마쳐도 이른지.
+- 0시 경계는 "12/8 화 24:00"으로 적는다.
+
+### 항목의 관계 (3단계, `GET /api/execution-items/range?startDate&endDate&withRelations=true`)
+
+`withRelations`(기본 false)를 켜면 항목마다 `relations[]`가 실린다(관계가 없는 항목은 `[]`). 일정 탭만 켠다.
+
+```json
+"relations": [
+  { "relationId": 5, "kind": "BEFORE", "targetType": "ROUTINE", "label": "자료구조 시험", "targetTitle": "자료구조",
+    "targetStartAt": "2026-12-10T13:00:00", "targetEndAt": "2026-12-10T16:00:00", "state": "RESOLVED", "basis": "PLAN_AI",
+    "passed": false,
+    "issue": { "code": "LATE", "kind": "BEFORE", "name": "자료구조 시험", "targetAt": "2026-12-10T13:00:00",
+               "message": "자료구조 시험(12/10 목 13:00) 뒤예요", "relationId": 5, "key": "5@2026-12-10T13:00", "acknowledged": false } }
+]
+```
+
+- `targetStartAt`·`targetEndAt`은 다시 읽은 대상의 시각(없어졌으면 저장 당시 스냅숏). `state`: `RESOLVED` | `MISSING`.
+- `passed`: 경계가 이미 지났다(지난 시험) — 화면은 「지남」만 적고 알리지 않는다.
+- `issue`: 시각이 있는 예정(PLANNED) 항목이 지금 그 관계를 어길 때만(옮기기 응답의 `relationIssues`와 같은 모양). 값이 없는 필드는 빠진다.
+
+### 관계 말풍선 — 다른 자리 (3단계, `POST /api/execution-items/{executionItemId}/relation-alternatives`)
+
+본문 없음. 서버가 관계를 다시 확인하고, 관계를 모두 지키는 빈 곳 후보(최대 16)를 센 뒤, 있으면 AI(추론 없음)가 하나를 고른다. 고른 자리는 서버가 다시 검사한다.
+
+```json
+{ "status": "SUGGESTED",
+  "slot": { "date": "2026-12-09", "startTime": "09:00", "endTime": "10:00" },
+  "sentence": "시험 전 빈 곳: 12/9 수 09:00~10:00(원래 자리). 여기로 옮길까요?",
+  "original": true, "message": null,
+  "issues": [ { "code": "LATE", "...": "옮기기 응답의 relationIssues와 같은 모양" } ] }
+```
+
+| status | 뜻 | 함께 오는 것 |
+|---|---|---|
+| `SUGGESTED` | 관계를 지키는 자리를 골랐다 | `slot`(옮기기 요청과 같은 모양, 끝 0시는 "00:00"), `sentence`, `original`(옮기기 전 자리면 true) |
+| `NO_ROOM` | 빈 곳이 없다(AI를 부르지 않는다) | `message` — "지금부터 자료구조 시험(12/10 목 13:00) 전까지 1시간이 들어갈 빈 곳이 없어요. 하루 09:00~24:00 안에서 찾았어요." |
+| `FINE` | 지금 자리가 관계를 지킨다 · 예정 항목이 아니다 | — |
+| `NONE` | 대상이 없어진 관계만 어긋났다(지킬 시각이 없다) | `issues` |
+| `UNSUPPORTED` | 시각이 없거나 하루가 넘는 일정 | `message` |
+| `FAILED` | AI 호출·답 읽기 실패, 고른 자리가 검사에 걸림 | `issues` |
+
+- 남의 항목이면 404(`EXECUTION_ITEM_NOT_FOUND`). 모델은 `ai.relation.alternatives-model` → 비면 `ai.consultation.model`. 사용량 기록 기능 이름 `RELATION_ALTERNATIVES`.
+- 이미 [그대로 두기]를 한 관계도 어긴 것으로 센다(묻는다면 찾아 달라는 뜻).
+
+### 관계 말풍선 — 그대로 두기 (3단계, `POST /api/execution-items/{executionItemId}/relation-acknowledgements`)
+
+```json
+요청 { "keys": ["5@2026-12-10T13:00"] }
+응답 { "acknowledged": ["5@2026-12-10T13:00"] }
+```
+
+- 지금 경계와 같은 key만 적고(`acknowledged_bound_at`), 적은 것만 돌려준다. 그 사이 대상 시각이 바뀌었거나 모양이 틀린 key는 빠진다 — 일부만 돌아오면 화면이 다시 읽는다.
+- 남의 항목이면 404. 같은 경계로 다시 어기면 `acknowledged: true`로 실리고, 경계가 바뀌면 다시 `false`.
+
+### 상담 변경 묶음
+
+- 옮기기 항목의 `move`에 `relationWarning`(문장 하나, 여러 관계면 " · "로 이음)이 더해졌다. 도착 자리가 관계를 어기지 않으면 빠진다.
+
+### 그 밖
+
+- 일부 수행으로 생긴 남은 분량 항목에는 원래 항목의 관계가 복사된다.
+- 상담 맥락의 항목 줄에 ", 관계: 자료구조 시험(12/8 화 14:00) 전"(경계가 지난 관계는 뺀다), 재계획 입력의 이미 있는 항목 줄에
+  " · 관계: …(서버가 배치할 때 지킨다)"가 붙는다.

@@ -78,6 +78,10 @@ public class PlanConfirmService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.jungwoo.project.memo.ai.change.PlanScenarioService planScenarioService;
 
+    /** (2026-12-08) 새 항목의 관계를 저장한다(설계 23번). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.jungwoo.project.memo.relation.ScheduleRelationService scheduleRelationService;
+
     @Transactional
     public PlanVersion confirm(Long userId, Long proposalId, PlanConfirmRequest request) {
         AiProposal proposal = aiProposalMapper.findByIdAndUserId(proposalId, userId);
@@ -123,7 +127,7 @@ public class PlanConfirmService {
                         .build());
 
         List<Long> createdIds = new ArrayList<>();
-        Map<Long, LocalDateTime> deadlines = new HashMap<>();
+        Map<Long, List<com.jungwoo.project.memo.relation.PlanRelation>> relationsByItem = new LinkedHashMap<>();
         Set<Long> adjustedIds = new LinkedHashSet<>();
         Set<Long> heldIds = new LinkedHashSet<>();
         Map<Long, String> continuingReasons = new HashMap<>();
@@ -150,9 +154,9 @@ public class PlanConfirmService {
                 continue;
             }
             createdIds.add(item.getCreatedItemId());
-            LocalDateTime deadline = resolveDeadline(item);
-            if (deadline != null) {
-                deadlines.put(item.getCreatedItemId(), deadline);
+            List<com.jungwoo.project.memo.relation.PlanRelation> relations = relationsFor(item);
+            if (!relations.isEmpty()) {
+                relationsByItem.put(item.getCreatedItemId(), relations);
             }
         }
         // 1-1. 사용자가 초안에 직접 더한 항목. 직접 만들기와 같은 경로로 만들고(출처 MANUAL·CREATED 이벤트) 새 항목으로 센다 —
@@ -190,17 +194,9 @@ public class PlanConfirmService {
         }
         PlanVersion base = resolveBasePlan(userId, continuingIds);
 
-        // 3. 마감 시각을 옮긴다. 제안 payload에만 있던 값이 execution_items로 넘어오는
-        //    유일한 지점이고, 여기서부터 롤링 배치가 Timefold에 HARD 제약으로 전달한다.
-        //    조각을 만든 것도 이 트랜잭션이므로 대상 행이 없을 수 없다 — 0행이면 조각과
-        //    마감이 어긋난 채 커밋되는 것이므로 전체를 되돌린다.
-        for (Map.Entry<Long, LocalDateTime> entry : deadlines.entrySet()) {
-            int updated = executionItemMapper.assignDeadlineAt(userId, entry.getKey(), entry.getValue());
-            if (updated != 1) {
-                throw new IllegalStateException(
-                        "마감 시각 기록 행 수 불일치: executionItemId=" + entry.getKey() + ", 실제=" + updated);
-            }
-        }
+        // 3. (2026-12-08) 마감 시각(deadline_at)을 더는 쓰지 않는다. 예전에는 AI의 완료 목표(= 대개 그 항목의 끝 시각)와 계획 끝날로
+        //    채운 날짜까지 마감으로 남아, 재계획으로 옮긴 항목이 모두 "마감보다 늦음"이 됐다(설계 23번 §1-3). 근거 있는 마감은 이제
+        //    관계(schedule_relations)로 남긴다 — 아래 6-1에서 판 번호와 함께 쓴다.
 
         // 4. 스냅샷 = 계속할 범위. 기존 계획의 항목(이 기간, 보류·취소 제외) + 새 항목(미배치는 계획 기간을 채운다).
         Map<Long, ExecutionItem> snapshotSource = new LinkedHashMap<>();
@@ -276,6 +272,19 @@ public class PlanConfirmService {
             }
         }
 
+        // 6-1. (2026-12-08) 새 항목의 관계. 같은 트랜잭션이라 실패하면 확정 전체가 되돌아간다. 같은 행은 한 번만(INSERT IGNORE).
+        int relationRows = 0;
+        if (scheduleRelationService != null) {
+            for (Map.Entry<Long, List<com.jungwoo.project.memo.relation.PlanRelation>> entry : relationsByItem.entrySet()) {
+                relationRows += scheduleRelationService.saveForItem(userId, entry.getKey(), entry.getValue(),
+                        planVersion.getPlanVersionId());
+            }
+        }
+        if (relationRows > 0) {
+            log.info("계획 확정: 관계 {}건 저장(항목 {}개). planVersionId={}", relationRows, relationsByItem.size(),
+                    planVersion.getPlanVersionId());
+        }
+
         log.info("계획 확정: userId={}, planVersionId={}, planKey={} v{}, proposalId={}, {}~{}, 새 항목={}개, 조정={}개(보류 {}개), "
                         + "직접 더함={}개, 스냅샷={}개, intensity={}, target={}분",
                 userId, planVersion.getPlanVersionId(), planVersion.getPlanKey(), planVersion.getVersion(), proposalId,
@@ -327,21 +336,36 @@ public class PlanConfirmService {
     }
 
     /**
-     * 이 항목이 execution_items에 남길 마감 시각.
+     * 이 항목이 남길 관계(2026-12-08, 설계 23번 §1-3).
      *
-     * deadlineAt이 있으면 그대로 쓴다 — 근거("다음 수업 시작")가 있을 때만 채워지는 시각이다.
-     * 없고 deadlineDate만 있으면 다음날 00:00으로 바꾼다. "9/9까지"는 9/9 안에 끝내면
-     * 된다는 뜻이므로 경계는 9/10 00:00이고, 미리보기(SchedulePreviewService)가 쓰는 변환과
-     * 같은 규칙이다. 이 변환 덕분에 예전부터 있던 날짜 마감도 확정 이후까지 살아남는다.
+     * <p>새 초안: 제안 payload의 relations 그대로 — 계획 AI가 이번 회차 입력 줄(등록된 일정·다음 수업·과제·사용자 말)을 근거로 건
+     * 것만 들어 있다. 응답의 relations는 서버가 저장한 payload에서 온다(확정 요청은 관계를 받지 않는다).
+     *
+     * <p>예전 초안(relations 필드가 없다): 수업·과제·사용자 출처의 마감만 그냥 시각 관계로 옮긴다. AI의 완료 목표(AI_PROPOSED)와
+     * 계획 끝날로 채운 날짜(출처 없음)는 근거가 없어 옮기지 않는다. 날짜만 있는 마감은 그다음 날 0시다("9/9까지" = 9/10 0시 전).
      */
-    private LocalDateTime resolveDeadline(AiProposalItemResponse item) {
-        if (item.getDeadlineAt() != null) {
-            return item.getDeadlineAt();
+    static List<com.jungwoo.project.memo.relation.PlanRelation> relationsFor(AiProposalItemResponse item) {
+        if (item.getRelations() != null) {
+            return item.getRelations();
         }
-        if (item.getDeadlineDate() != null) {
-            return item.getDeadlineDate().plusDays(1).atStartOfDay();
+        String source = item.getDeadlineSource();
+        if (source == null || com.jungwoo.project.memo.plan.generation.PlanResultNormalizer.DEADLINE_AI_PROPOSED.equals(source)) {
+            return List.of();
         }
-        return null;
+        LocalDateTime at = item.getDeadlineAt() != null ? item.getDeadlineAt()
+                : item.getDeadlineDate() != null ? item.getDeadlineDate().plusDays(1).atStartOfDay() : null;
+        if (at == null) {
+            return List.of();
+        }
+        String label = switch (source) {
+            case "CLASS" -> "다음 수업";
+            case "ASSIGNMENT" -> "과제 마감";
+            default -> null;
+        };
+        return List.of(com.jungwoo.project.memo.relation.PlanRelation.time(
+                com.jungwoo.project.memo.relation.RelationKind.BEFORE, at, label,
+                "USER".equals(source) ? com.jungwoo.project.memo.relation.RelationBasis.USER
+                        : com.jungwoo.project.memo.relation.RelationBasis.PLAN_AI));
     }
 
     private Map<Long, String> courseTitles(Long userId, List<ExecutionItem> items) {

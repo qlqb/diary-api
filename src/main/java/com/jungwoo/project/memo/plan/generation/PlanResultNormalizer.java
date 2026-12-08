@@ -17,6 +17,12 @@ import com.jungwoo.project.memo.plan.provenance.PlanItemEvidence;
 import com.jungwoo.project.memo.plan.provenance.PlanProvenance;
 import com.jungwoo.project.memo.plan.provenance.ProvenanceSourceType;
 import com.jungwoo.project.memo.plan.provenance.ProvidedSource;
+import com.jungwoo.project.memo.relation.PlanRelation;
+import com.jungwoo.project.memo.relation.RelationBasis;
+import com.jungwoo.project.memo.relation.RelationKind;
+import com.jungwoo.project.memo.relation.RelationTargetType;
+import com.jungwoo.project.memo.relation.RelationText;
+import com.jungwoo.project.memo.relation.ScheduleRelationService;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.LocalDate;
@@ -44,7 +50,12 @@ public final class PlanResultNormalizer {
 
     public static final String DEADLINE_CLASS = "CLASS";
     public static final String DEADLINE_ASSIGNMENT = "ASSIGNMENT";
+    /** (2026-12-08 더 만들지 않음) AI의 완료 목표 시각을 마감으로 쓰던 출처. 예전 초안을 읽을 때만 보인다. */
     public static final String DEADLINE_AI_PROPOSED = "AI_PROPOSED";
+    /** (2026-12-08) 등록된 일정 줄(반복 일정·약속·시각이 정해진 항목)을 가리킨 관계 */
+    public static final String DEADLINE_SCHEDULE = "SCHEDULE";
+    /** (2026-12-08) 일정 줄이 아닌 그냥 시각 — 그 시각을 말한 입력 줄이 있을 때만 받는다 */
+    public static final String DEADLINE_TIME = "TIME";
 
     static final int MAX_LIST = 12;
     static final int MAX_TEXT = 300;
@@ -54,8 +65,53 @@ public final class PlanResultNormalizer {
     private PlanResultNormalizer() {
     }
 
-    /** 마감 근거 한 줄. 인용 번호 → 사실. */
-    public record DeadlineFact(String source, LocalDateTime at, LocalDate date) {
+    /**
+     * 관계를 걸 수 있는 입력 줄 하나(인용 번호 → 대상). 이름은 예전 그대로(마감 근거)지만, 2026-12-08부터 수업·과제 줄뿐 아니라
+     * [이번 기간에 이미 등록된 일정]의 줄도 담고, 앞(BEFORE)·뒤(AFTER) 관계의 대상이 된다(설계 23번).
+     *
+     * @param source     CLASS(다음 수업) / ASSIGNMENT(과제) / SCHEDULE(등록된 일정)
+     * @param at         대상 시작(과제는 마감 시각). 날짜만 있는 과제면 null
+     * @param date       날짜만 있는 과제 마감
+     * @param targetType 대상 종류. null이면 대상 키를 모르는 사실(예전 테스트 픽스처) — 그냥 시각 관계로 다룬다
+     * @param targetId   대상 id(반복 일정·약속·과제·항목)
+     * @param sourceDate 반복 일정 회차의 원래 날짜
+     * @param endAt      대상 끝(없으면 시작과 같다)
+     * @param title      대상 이름
+     */
+    public record DeadlineFact(String source, LocalDateTime at, LocalDate date, RelationTargetType targetType,
+                               Long targetId, LocalDate sourceDate, LocalDateTime endAt, String title) {
+
+        public DeadlineFact(String source, LocalDateTime at, LocalDate date) {
+            this(source, at, date, null, null, null, null, null);
+        }
+
+        /** 대상 시작. 날짜만 있는 과제 마감은 그다음 날 0시(확정의 예전 규칙과 같다). */
+        public LocalDateTime startAt() {
+            return at != null ? at : date != null ? date.plusDays(1).atStartOfDay() : null;
+        }
+
+        PlanRelation toRelation(RelationKind kind, String label) {
+            LocalDateTime start = startAt();
+            if (start == null) {
+                return null;
+            }
+            LocalDateTime end = endAt != null && !endAt.isBefore(start) ? endAt : start;
+            boolean keyed = targetType != null && targetType != RelationTargetType.TIME && targetId != null
+                    && (targetType != RelationTargetType.ROUTINE || sourceDate != null);
+            if (!keyed) {
+                String name = label != null ? label
+                        : DEADLINE_CLASS.equals(source) ? "다음 수업" : DEADLINE_ASSIGNMENT.equals(source) ? "과제 마감" : null;
+                return new PlanRelation(kind, RelationTargetType.TIME, null, null, null, null, null, start, end, title,
+                        name, RelationBasis.PLAN_AI);
+            }
+            return new PlanRelation(kind, targetType,
+                    targetType == RelationTargetType.ROUTINE ? targetId : null,
+                    targetType == RelationTargetType.ROUTINE ? sourceDate : null,
+                    targetType == RelationTargetType.COMMITMENT ? targetId : null,
+                    targetType == RelationTargetType.ASSIGNMENT ? targetId : null,
+                    targetType == RelationTargetType.ITEM ? targetId : null,
+                    start, end, title, label, RelationBasis.PLAN_AI);
+        }
     }
 
     /** 정규화 결과. items와 evidence는 같은 순서·같은 길이다. */
@@ -153,10 +209,8 @@ public final class PlanResultNormalizer {
                 origin = null;
             }
             Long topicId = topicIdOf(refs, byRef);
-            Deadline deadline = resolveDeadline(raw, deadlineFacts, byRef, now, end, unknown);
-            if (deadline.unknownRef) {
-                totalUnknown++;
-            }
+            Relations relations = resolveRelations(raw, deadlineFacts, byRef, now);
+            totalUnknown += relations.unknownRefs();
 
             /*
              * (2026-11-28) 모델이 날짜와 시각을 함께 정했으면 그 시각은 "제안"으로 싣는다. 항목은 UNSCHEDULED로 남기고
@@ -171,20 +225,21 @@ public final class PlanResultNormalizer {
                     dateOnly ? PlacementType.DATE_ONLY : PlacementType.UNSCHEDULED,
                     null, null,
                     scheduled != null ? scheduled : start,
-                    deadline.date != null ? deadline.date
-                            : (dateOnly || (scheduled != null && scheduled.isAfter(end)) ? scheduled : end),
+                    // 배치 구간 힌트일 뿐 마감이 아니다 — 마감 출처(deadlineSource)가 없으므로 확정·미리보기가 마감으로 쓰지 않는다.
+                    (dateOnly || (scheduled != null && scheduled.isAfter(end)) ? scheduled : end),
                     null, null,
                     resolveItemCourseId(raw.courseId(), allowedCourseIds, soleCourseId),
-                    deadline.at, topicId, parseAction(raw.actionType()), doneCriteria,
+                    relations.deadlineAt(), topicId, parseAction(raw.actionType()), doneCriteria,
                     doneSource, null,
-                    deadline.at == null && deadline.date == null ? null : deadline.source,
-                    suggestedStart, suggestedStart == null ? null : cut(blankToNull(raw.timeReason()), MAX_TEXT)));
+                    relations.deadlineAt() == null ? null : relations.deadlineSource(),
+                    suggestedStart, suggestedStart == null ? null : cut(blankToNull(raw.timeReason()), MAX_TEXT),
+                    relations.list()));
 
-            List<String> estimates = aiEstimates(raw, scheduled, deadline);
+            List<String> estimates = aiEstimates(raw, scheduled, relations);
             Long itemCourseId = resolveItemCourseId(raw.courseId(), allowedCourseIds, soleCourseId);
             Goal goal = goalOf(rawGoal, refs, byRef, itemCourseId, topicId);
             evidence.add(PlanItemEvidence.of(provenance.generationId(), refs, reason, estimates,
-                    List.of(), unknown + (deadline.unknownRef ? 1 : 0)).withOrigin(origin)
+                    List.of(), unknown + relations.unknownRefs()).withOrigin(origin)
                     .withGoal(goal == null ? null : goal.text(), goal == null ? null : goal.basis()));
         }
         if (totalUnknown > 0) {
@@ -386,47 +441,147 @@ public final class PlanResultNormalizer {
         return null;
     }
 
-    // ===== 마감 =====
+    // ===== 관계(2026-12-08, 설계 23번) =====
 
-    private record Deadline(LocalDateTime at, LocalDate date, String source, boolean unknownRef) {
-        static final Deadline NONE = new Deadline(null, null, null, false);
+    /**
+     * 항목 하나의 관계. deadlineAt은 앞(BEFORE) 관계 중 가장 이른 경계를 화면 호환용으로 옮긴 값이고 deadlineSource는 그 관계의 출처다.
+     *
+     * @param unknownRefs 이번 회차에 없는 인용 번호를 가리킨 수(근거 통계에 더한다)
+     */
+    record Relations(List<PlanRelation> list, LocalDateTime deadlineAt, String deadlineSource, int unknownRefs) {
+        static final Relations NONE = new Relations(List.of(), null, null, 0);
     }
 
-    private static Deadline resolveDeadline(PlanDraftAiResult.PlanDraftAiItem raw, Map<String, DeadlineFact> facts,
-                                            Map<String, ProvidedSource> byRef, LocalDateTime now, LocalDate end,
-                                            int unknownSoFar) {
-        String ref = raw.deadlineRefId() == null ? null : raw.deadlineRefId().trim();
-        if (ref != null && !ref.isEmpty()) {
-            DeadlineFact fact = facts.get(ref);
-            if (fact == null) {
-                log.info("계획 초안: 마감 참조 {}가 수업·과제 사실이 아니라 버린다", ref);
-                return new Deadline(null, null, null, !byRef.containsKey(ref));
-            }
-            if (fact.at() != null) {
-                if (!fact.at().isAfter(now)) {
-                    log.info("계획 초안: 마감 참조 {}의 시각 {}이 이미 지나 버린다", ref, fact.at());
-                    return Deadline.NONE;
-                }
-                return new Deadline(fact.at(), null, fact.source(), false);
-            }
-            if (fact.date() != null && !fact.date().isBefore(now.toLocalDate())) {
-                return new Deadline(null, fact.date(), fact.source(), false);
-            }
-            return Deadline.NONE;
+    /**
+     * 모델이 낸 관계를 이번 회차에 실제로 준 줄로 푼다.
+     *
+     * <ul>
+     *   <li>refId는 일정 줄(등록된 일정·다음 수업·과제)이어야 한다. 다른 줄(자료·기억)이나 없는 번호는 버린다.</li>
+     *   <li>그냥 시각(at)은 그 시각을 말한 입력 줄(basisRefId)이 있을 때만 받는다 — 근거 없는 마감을 만들지 않는다(§1-3).</li>
+     *   <li>앞(BEFORE) 관계인데 대상이 이미 시작했으면 버린다. 같은 대상은 한 번만, 항목당 {@link ScheduleRelationService#MAX_PER_ITEM}개.</li>
+     *   <li>예전 필드 deadlineRefId가 오면 앞 관계 하나로 바꾼다. targetCompleteAt(AI의 완료 목표)은 읽지 않는다.</li>
+     * </ul>
+     */
+    static Relations resolveRelations(PlanDraftAiResult.PlanDraftAiItem raw, Map<String, DeadlineFact> facts,
+                                      Map<String, ProvidedSource> byRef, LocalDateTime now) {
+        List<PlanDraftAiResult.RawRelation> rawList = new ArrayList<>();
+        if (raw.relations() != null) {
+            rawList.addAll(raw.relations());
         }
-        String target = raw.targetCompleteAt() == null ? null : raw.targetCompleteAt().trim();
-        if (target != null && !target.isEmpty()) {
-            try {
-                LocalDateTime at = LocalDateTime.parse(target.length() > 16 ? target.substring(0, 16) : target, LOCAL_MINUTE);
-                if (at.isAfter(now) && !at.toLocalDate().isAfter(end.plusDays(14))) {
-                    return new Deadline(at, null, DEADLINE_AI_PROPOSED, false);
+        String legacyRef = trimmedOrNull(raw.deadlineRefId());
+        if (legacyRef != null && rawList.stream().noneMatch(r -> r != null && legacyRef.equals(trimmedOrNull(r.refId())))) {
+            rawList.add(new PlanDraftAiResult.RawRelation("BEFORE", legacyRef, null, null, null));
+        }
+        if (rawList.isEmpty()) {
+            return Relations.NONE;
+        }
+        Map<String, DeadlineFact> known = facts == null ? Map.of() : facts;
+        List<PlanRelation> out = new ArrayList<>();
+        List<String> sources = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        int unknownRefs = 0;
+        for (PlanDraftAiResult.RawRelation r : rawList) {
+            if (r == null) {
+                continue;
+            }
+            RelationKind kind = parseKind(r.kind());
+            if (kind == null) {
+                log.info("계획 초안: 관계 종류 {}를 몰라 버린다", r.kind());
+                continue;
+            }
+            String label = cut(blankToNull(r.label()), PlanRelation.MAX_LABEL);
+            String ref = trimmedOrNull(r.refId());
+            PlanRelation relation;
+            String source;
+            if (ref != null) {
+                DeadlineFact fact = known.get(ref);
+                if (fact == null) {
+                    log.info("계획 초안: 관계 참조 {}가 일정·수업·과제 줄이 아니라 버린다", ref);
+                    if (!byRef.containsKey(ref)) {
+                        unknownRefs++;
+                    }
+                    continue;
                 }
-                log.info("계획 초안: 제안 완료 목표 {}가 지금 이전이거나 기간 밖이라 버린다", at);
-            } catch (Exception e) {
-                log.info("계획 초안: 제안 완료 목표를 읽지 못했다: {}", target);
+                relation = fact.toRelation(kind, label);
+                source = fact.source();
+            } else {
+                LocalDateTime at = parseMinute(r.at());
+                if (at == null) {
+                    continue;
+                }
+                String basis = trimmedOrNull(r.basisRefId());
+                if (basis == null || !byRef.containsKey(basis)) {
+                    log.info("계획 초안: 근거 줄이 없는 시각 관계({})를 버린다. basisRefId={}", at, basis);
+                    if (basis != null) {
+                        unknownRefs++;
+                    }
+                    continue;
+                }
+                relation = PlanRelation.time(kind, at, label, RelationBasis.PLAN_AI);
+                source = DEADLINE_TIME;
+            }
+            if (relation == null || relation.targetStartAt() == null) {
+                continue;
+            }
+            if (kind == RelationKind.BEFORE && now != null && !relation.targetStartAt().isAfter(now)) {
+                log.info("계획 초안: 관계 대상 {}의 시작 {}이 이미 지나 버린다", relation.targetKey(), relation.targetStartAt());
+                continue;
+            }
+            if (!seen.add(kind + "|" + relation.targetKey())) {
+                continue;
+            }
+            if (out.size() >= ScheduleRelationService.MAX_PER_ITEM) {
+                log.info("계획 초안: 항목 '{}'의 관계가 {}개를 넘어 나머지를 버린다", raw.title(), ScheduleRelationService.MAX_PER_ITEM);
+                break;
+            }
+            out.add(relation);
+            sources.add(source);
+        }
+        LocalDateTime deadlineAt = null;
+        String deadlineSource = null;
+        for (int i = 0; i < out.size(); i++) {
+            PlanRelation relation = out.get(i);
+            if (relation.kind() == RelationKind.BEFORE
+                    && (deadlineAt == null || relation.targetStartAt().isBefore(deadlineAt))) {
+                deadlineAt = relation.targetStartAt();
+                deadlineSource = sources.get(i);
             }
         }
-        return Deadline.NONE;
+        return new Relations(List.copyOf(out), deadlineAt, deadlineSource, unknownRefs);
+    }
+
+    /** 비었으면 앞 관계(BEFORE). 모르는 값이면 null(버린다). */
+    static RelationKind parseKind(String raw) {
+        String v = trimmedOrNull(raw);
+        if (v == null) {
+            return RelationKind.BEFORE;
+        }
+        return switch (v.toUpperCase(Locale.ROOT)) {
+            case "BEFORE" -> RelationKind.BEFORE;
+            case "AFTER" -> RelationKind.AFTER;
+            default -> null;
+        };
+    }
+
+    static LocalDateTime parseMinute(String raw) {
+        String v = trimmedOrNull(raw);
+        if (v == null) {
+            return null;
+        }
+        try {
+            return LocalDateTime.parse(v.length() > 16 ? v.substring(0, 16) : v, LOCAL_MINUTE);
+        } catch (Exception e) {
+            log.info("계획 초안: 관계 시각을 읽지 못했다: {}", v);
+            return null;
+        }
+    }
+
+    private static String trimmedOrNull(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String t = raw.trim();
+        return t.isEmpty() ? null : t;
     }
 
     /** 인용한 학습 항목, 없으면 인용한 구간이 실린 학습 항목. 제목으로 짝짓지 않는다. */
@@ -637,7 +792,7 @@ public final class PlanResultNormalizer {
         }
     }
 
-    private static List<String> aiEstimates(PlanDraftAiResult.PlanDraftAiItem raw, LocalDate scheduled, Deadline deadline) {
+    private static List<String> aiEstimates(PlanDraftAiResult.PlanDraftAiItem raw, LocalDate scheduled, Relations relations) {
         List<String> estimates = new ArrayList<>();
         if (raw.expectedMinutes() != null) {
             estimates.add("예상 소요 시간 " + raw.expectedMinutes() + "분");
@@ -652,10 +807,9 @@ public final class PlanResultNormalizer {
         if (scheduled != null) {
             estimates.add("이 날짜에 해야 한다고 봄: " + scheduled);
         }
-        if (DEADLINE_AI_PROPOSED.equals(deadline.source) && deadline.at != null) {
-            estimates.add("완료 목표 시각을 제안함: " + deadline.at + " (사용자가 고칠 수 있음)");
-        } else if (deadline.source != null) {
-            estimates.add((DEADLINE_CLASS.equals(deadline.source) ? "다음 수업 전에 끝내야 한다고 봄" : "과제 마감 전에 끝내야 한다고 봄"));
+        for (PlanRelation relation : relations.list()) {
+            estimates.add(RelationText.line(relation)
+                    + (relation.kind() == RelationKind.AFTER ? "에 해야 한다고 봄" : "에 끝내야 한다고 봄"));
         }
         if (blankToNull(raw.reflects()) != null) {
             estimates.add("이전 실행 결과에서 반영: " + cut(raw.reflects(), MAX_TEXT));
